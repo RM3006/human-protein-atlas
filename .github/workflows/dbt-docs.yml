@@ -59,7 +59,7 @@ jobs:
           --vars '{"source_root": "models/fixtures/bronze"}'
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: models/target
 
