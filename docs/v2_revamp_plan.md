@@ -6,7 +6,7 @@
 |---|---|---|
 | **UI Serving Layer** | **R2 Gold Parquet + In-Process DuckDB** in Streamlit | Sub-20 ms local queries, zero MotherDuck wake-up errors, **0 MotherDuck compute hours/month** burned by public visitors, no `_query_lock`. Guardrail: `memory_limit='400MB'`, pre-aggregated sorted serving marts, peak-RAM pytest check < 500 MB, `ttl="6h"` cache refresh, `DATA_BACKEND=motherduck` dev toggle. |
 | **Bronze Storage Format** | **Apache Iceberg on Cloudflare R2 Data Catalog** (`PyIceberg`) | Atomic release snapshots, schema evolution by field ID, native time travel (`AT (VERSION => ...)`), high Big Tech DE signal. Guardrail: Iceberg strictly on **Bronze** (append/overwrite per release via `PyIceberg`); **Silver/Gold + `dbt snapshots` stay in MotherDuck** (DuckDB Iceberg does not support `MERGE INTO`). Requires default-jurisdiction R2 bucket + preflight MotherDuck/DuckDB read smoke test in Phase 1. |
-| **Live ESM-2 Sequence Input** | **On hold (v3)** | Avoids live GPU cold-start UX friction; ESM-2 stays offline/precomputed (druggability transfer + ClinVar AUROC benchmark). Remove inaccurate claim from [README.md](file:///c:/Users/romen/Documents/Personal%20Data%20Projects/human-protein-atlas/README.md#L29) in Phase 1. |
+| **Live ESM-2 Sequence Input** | **On hold (v3)** | Avoids live GPU cold-start UX friction; ESM-2 stays offline/precomputed (druggability transfer + ClinVar AUROC benchmark). Remove inaccurate claim from [README.md](../README.md#L29) in Phase 1. |
 
 ---
 
@@ -93,7 +93,7 @@ flowchart LR
 - Document clearly in `ARCHITECTURE.md` why Bronze uses Iceberg (snapshots, time travel, field-ID schema evolution) while Silver/Gold `MERGE` & `dbt snapshots` stay in MotherDuck (DuckDB Iceberg `MERGE INTO` / `ALTER TABLE` constraint).
 
 ### 4.2 Unified Dagster + dbt Orchestration
-- Integrate **`dagster-dbt`** (`@dbt_assets` reading `models/target/manifest.json`) in [definitions.py](file:///c:/Users/romen/Documents/Personal%20Data%20Projects/human-protein-atlas/pipelines/atlas/definitions.py).
+- Integrate **`dagster-dbt`** (`@dbt_assets` reading `models/target/manifest.json`) in [definitions.py](../pipelines/atlas/definitions.py).
 - Strict acyclic dependency chain:
   1. `ingest/*` → R2 Iceberg Bronze (`bronze.*`).
   2. `dbt staging` → `stg_uniprot`, `stg_hpa_tissue`, `stg_ot_*`, `stg_chembl`, `stg_gnomad`, `stg_clinvar`, `stg_reactome`.
@@ -116,7 +116,7 @@ flowchart LR
   - `fact_pathway_membership`: `(uniprot_accession, reactome_id, pathway_name)`.
   - **`mart_target_prioritization` & `mart_atlas_points`**: Pre-joined, pre-aggregated serving marts carrying **true uncapped counts** (`total_partners`, `total_diseases`, `total_drugs_phase3plus`, `nearest_drugged_neighbor_sim`) so Streamlit executes fast single-table reads.
 - **dbt Model Contracts**: Enable `contract: enforced: true` on all Gold `dim_*`, `fact_*`, and `mart_*` models.
-- **OpenTofu IaC ([infra/main.tf](file:///c:/Users/romen/Documents/Personal%20Data%20Projects/human-protein-atlas/infra/main.tf))**: Manage Bronze Iceberg bucket, Serving Parquet bucket (`atlas-serving`), lifecycle expiration policies, and R2 Data Catalog enablement.
+- **OpenTofu IaC ([infra/main.tf](../infra/main.tf))**: Manage Bronze Iceberg bucket, Serving Parquet bucket (`atlas-serving`), lifecycle expiration policies, and R2 Data Catalog enablement.
 
 ---
 
@@ -125,7 +125,7 @@ flowchart LR
 1. **Transparent Target Priority Score**: User-adjustable weighted score per `(protein, disease)` combining Genetic Causality (OT genetic/somatic), Safety & Organ Specificity (HPA Tau + gnomAD LOEUF), and Tractability/White-Space.
 2. **ESM-2 Druggability Transfer (`mart_druggability_transfer`)**: Pure SQL over `fact_protein_neighbor` + `dim_drug` surfacing undrugged, high-evidence targets with ≥ 0.85 ESM-2 cosine similarity to an already-drugged target.
 3. **ESM-2 Zero-Shot ClinVar Benchmark (`clinvar_esm2_scores` + `mart_variant_benchmark`)**: Offline Modal batch job (~10k–30k ClinVar missense variants across top disease genes; ~\$1–\$2 of \$30/mo free Modal credit) computing masked-marginal scores and global/per-gene **ROC-AUC & PR-AUC**.
-4. **Structured LLM Outputs + Faithfulness Eval**: Refactor [rewrites.py](file:///c:/Users/romen/Documents/Personal%20Data%20Projects/human-protein-atlas/pipelines/atlas/assets/llm/rewrites.py) to strict Tool Use / Structured Outputs (removing manual `{...}` slicing) + add `llm_rewrite_eval` verifying zero invented biological claims on a 200-protein stratified sample.
+4. **Structured LLM Outputs + Faithfulness Eval**: Refactor [rewrites.py](../pipelines/atlas/assets/llm/rewrites.py) to strict Tool Use / Structured Outputs (removing manual `{...}` slicing) + add `llm_rewrite_eval` verifying zero invented biological claims on a 200-protein stratified sample.
 
 ---
 
@@ -142,7 +142,7 @@ flowchart LR
 
 ### Performance & Engineering Rules
 - **Serving adapter (`apps/ui/data.py`)**: Downloads compact Gold Parquet from `r2://atlas-serving/v2/` to local ephemeral cache once (`@st.cache_resource(ttl="6h")`), initializes in-process DuckDB with `memory_limit='400MB'` and `threads=2`, and uses per-query `conn.cursor()` (thread-safe, no `_query_lock`). Supports `DATA_BACKEND=motherduck` for local warehouse debugging.
-- **Native Streamlit UI over CSS hacks**: Replace raw HTML bars/cards in [app.py](file:///c:/Users/romen/Documents/Personal%20Data%20Projects/human-protein-atlas/apps/ui/app.py) with native `st.dataframe`, `st.pills`, `st.segmented_control`, `st.container(border=True)`, and `.streamlit/config.toml` theme tokens (< 30 lines of custom CSS).
+- **Native Streamlit UI over CSS hacks**: Replace raw HTML bars/cards in [app.py](../apps/ui/app.py) with native `st.dataframe`, `st.pills`, `st.segmented_control`, `st.container(border=True)`, and `.streamlit/config.toml` theme tokens (< 30 lines of custom CSS).
 - **Partial reruns**: Isolate interactive controls, tables, and charts inside `@st.fragment`.
 - **Memory safety test**: Add a pytest check asserting peak RSS across all page queries stays under **500 MB** (50% headroom on Streamlit Community Cloud's 1 GB ceiling).
 
@@ -152,11 +152,11 @@ flowchart LR
 
 ### Phase 1 — DE Foundation: Iceberg Bronze, Unified Dagster+dbt, Serving Pipeline
 1. Preflight smoke test: R2 Data Catalog bucket jurisdiction, dual-scope API token, `PyIceberg` write + DuckDB/MotherDuck read verification.
-2. Expand [infra/main.tf](file:///c:/Users/romen/Documents/Personal%20Data%20Projects/human-protein-atlas/infra/main.tf) (Bronze Iceberg bucket, Serving bucket, lifecycle rules).
+2. Expand [infra/main.tf](../infra/main.tf) (Bronze Iceberg bucket, Serving bucket, lifecycle rules).
 3. Implement `IcebergResource` (`PyIceberg`) and migrate existing ingest assets (`uniprot`, `string`, `hpa`, `opentargets`) to Bronze Iceberg tables while keeping `--target ci` Parquet fixtures working via `on-run-start` views.
-4. Integrate `dagster-dbt` in [definitions.py](file:///c:/Users/romen/Documents/Personal%20Data%20Projects/human-protein-atlas/pipelines/atlas/definitions.py), break the circular DAG (`stg_uniprot` → ML/LLM → Gold), wire explicit `deps`, and add `AssetChecks` + dbt model contracts.
-5. Build `export_serving_marts` asset + refactor [apps/ui/data.py](file:///c:/Users/romen/Documents/Personal%20Data%20Projects/human-protein-atlas/apps/ui/data.py) to support R2 Parquet + in-process DuckDB serving (plus `DATA_BACKEND=motherduck` toggle).
-6. Fix the unimplemented live-sequence claim in [README.md](file:///c:/Users/romen/Documents/Personal%20Data%20Projects/human-protein-atlas/README.md#L29).
+4. Integrate `dagster-dbt` in [definitions.py](../pipelines/atlas/definitions.py), break the circular DAG (`stg_uniprot` → ML/LLM → Gold), wire explicit `deps`, and add `AssetChecks` + dbt model contracts.
+5. Build `export_serving_marts` asset + refactor [apps/ui/data.py](../apps/ui/data.py) to support R2 Parquet + in-process DuckDB serving (plus `DATA_BACKEND=motherduck` toggle).
+6. Fix the unimplemented live-sequence claim in [README.md](../README.md#L29).
 
 ### Phase 2 — High-Value Life Science Data Expansion
 1. Ingest **HPA `rna_tissue_consensus.tsv`** → true `fact_protein_tissue` + Tau specificity.
@@ -169,10 +169,10 @@ flowchart LR
 1. Ingest **ClinVar** GRCh38 missense variants (`fact_variant`).
 2. Run batch **ESM-2 zero-shot masked-marginal scoring** on Modal (within free \$30/mo credit) and build `mart_variant_benchmark` (ROC-AUC / PR-AUC).
 3. Build `mart_druggability_transfer` (ESM-2 undrugged-neighbor discovery).
-4. Upgrade [rewrites.py](file:///c:/Users/romen/Documents/Personal%20Data%20Projects/human-protein-atlas/pipelines/atlas/assets/llm/rewrites.py) to structured outputs + add `llm_rewrite_eval` faithfulness check.
+4. Upgrade [rewrites.py](../pipelines/atlas/assets/llm/rewrites.py) to structured outputs + add `llm_rewrite_eval` faithfulness check.
 
 ### Phase 4 — Streamlit Multi-Page Workbench Overhaul
-1. Refactor [apps/ui/app.py](file:///c:/Users/romen/Documents/Personal%20Data%20Projects/human-protein-atlas/apps/ui/app.py) into `st.navigation` pages (`discover.py`, `atlas.py`, `target.py`, `ai_lab.py`) + modular components + `@st.fragment`.
+1. Refactor [apps/ui/app.py](../apps/ui/app.py) into `st.navigation` pages (`discover.py`, `atlas.py`, `target.py`, `ai_lab.py`) + modular components + `@st.fragment`.
 2. Add **3D AlphaFold viewer** (`py3Dmol`), **true force-directed PPI subnetwork**, **organ expression chart**, **ChEMBL potency heatmap**, **evidence breakdown**, and **Kyte-Doolittle hydropathy + ClinVar track**.
 3. Add peak-RAM (< 500 MB) and query-latency tests; update the 90-second Guided Tour.
 

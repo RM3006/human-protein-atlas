@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -54,3 +57,21 @@ jobs:
       - name: dbt CI gate (parse + build on Bronze stubs)
         # 1. Exclude real_data volume guards because CI runs against zero-row fixture stubs.
         run: uv run python scripts/check.py --dbt
+
+  infra:
+    name: OpenTofu fmt + validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup OpenTofu
+        uses: opentofu/setup-opentofu@v1
+
+      - name: Check formatting
+        run: tofu fmt -check -recursive infra
+
+      - name: Initialize without backend
+        run: tofu -chdir=infra init -backend=false
+
+      - name: Validate configuration
+        run: tofu -chdir=infra validate

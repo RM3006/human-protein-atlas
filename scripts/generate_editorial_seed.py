@@ -6,7 +6,7 @@ then queries MotherDuck's dim_protein to resolve gene symbols to UniProt accessi
 The markdown file is the single source of truth — edit it, then re-run this script.
 
 Run from the project root (requires MOTHERDUCK_TOKEN in .env.local):
-    python notebooks/generate_editorial_seed.py
+    uv run python scripts/generate_editorial_seed.py
 
 After running:
   1. Review models/seeds/dim_protein_editorial.csv — check for missing proteins.

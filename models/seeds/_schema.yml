@@ -5,7 +5,7 @@ seeds:
     description: >
       Hand-curated editorial content for the top 100 famous human proteins.
       tagline and function_friendly are authored in docs/protein_atlas_curation_list.md.
-      Generate this file by running: python notebooks/generate_editorial_seed.py
+      Generate this file by running: uv run python scripts/generate_editorial_seed.py
     config:
       column_types:
         uniprot_accession: varchar

@@ -50,9 +50,6 @@ target-version = "py311"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "TID"]
 
-[tool.ruff.lint.per-file-ignores]
-"notebooks/**" = ["E501"]
-
 [tool.pyright]
 include = ["pipelines/atlas", "apps/ui"]
 # modal_esm2.py runs inside a Modal GPU container (torch/transformers only there).

@@ -1,5 +1,8 @@
 # Protein Atlas
 
+[![CI](https://github.com/RM3006/human-protein-atlas/actions/workflows/ci.yml/badge.svg)](https://github.com/RM3006/human-protein-atlas/actions/workflows/ci.yml)
+[![dbt docs](https://github.com/RM3006/human-protein-atlas/actions/workflows/dbt-docs.yml/badge.svg)](https://github.com/RM3006/human-protein-atlas/actions/workflows/dbt-docs.yml)
+
 > A living atlas of every human protein: what it does, who it talks to, what goes wrong when it breaks. Navigated by an AI that taught itself biology from sequence alone.
 
 [Architecture](./ARCHITECTURE.md) · [v2 Plan](./docs/v2_revamp_plan.md) · [Setup](./SETUP.md) · [dbt docs](https://rm3006.github.io/human-protein-atlas/) · **Status**: v1 shipped, v2 revamp planned
@@ -121,8 +124,8 @@ See [docs/protein_atlas_data_source_manifest.md](./docs/protein_atlas_data_sourc
 ├── models/                                  # dbt project (sources, staging, marts)
 ├── apps/
 │   └── ui/                                  # Streamlit; queries MotherDuck directly
-├── notebooks/                               # exploratory
-├── .github/workflows/ci.yml                 # ruff + pyright + pytest on every PR
+├── scripts/                                 # verification gate and one-off ops helpers
+├── .github/workflows/ci.yml                 # ruff + pyright + pytest + dbt + tofu on every PR
 ├── .github/workflows/dbt-docs.yml           # publishes dbt docs to GitHub Pages on push to main
 ├── pyproject.toml
 └── .env.example
@@ -136,9 +139,7 @@ secrets, then:
 
 ```bash
 uv sync                         # create the venv + install locked deps
-uv run ruff check .             # lint
-uv run pyright                  # type-check (strict)
-uv run pytest                   # tests
+uv run python scripts/check.py  # full gate: ruff, pyright, pytest, dbt ci
 
 # Provision the R2 bucket (reads R2 keys from .env.local via TF_VAR_*)
 tofu -chdir=infra init
