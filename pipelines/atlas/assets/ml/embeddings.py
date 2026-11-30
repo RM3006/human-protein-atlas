@@ -106,7 +106,7 @@ def protein_embeddings(context: AssetExecutionContext) -> MaterializeResult[Any]
     # --- UMAP projection ---
     embeddings_matrix = np.array(all_embeddings, dtype=np.float32)
     context.log.info("Running UMAP on %s matrix …", embeddings_matrix.shape)
-    reducer = umap.UMAP(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    reducer = umap.UMAP(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType, reportPrivateImportUsage]
         n_neighbors=15,
         min_dist=0.1,
         metric="cosine",
