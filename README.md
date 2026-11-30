@@ -2,14 +2,10 @@
 
 > A living atlas of every human protein: what it does, who it talks to, what goes wrong when it breaks. Navigated by an AI that taught itself biology from sequence alone.
 
-<!-- MAINTAINED: links -->
-[Architecture](./ARCHITECTURE.md) · [Roadmap](./ROADMAP.md) · [Setup](./SETUP.md) · [dbt docs](https://rm3006.github.io/human-protein-atlas/) · **Status**: Part 9 complete — v1 shipped
-<!-- /MAINTAINED -->
+[Architecture](./ARCHITECTURE.md) · [v2 Plan](./docs/v2_revamp_plan.md) · [Setup](./SETUP.md) · [dbt docs](https://rm3006.github.io/human-protein-atlas/) · **Status**: v1 shipped, v2 revamp planned
 
-<!-- MAINTAINED: hero -->
 > **[Open the live dashboard →](https://human-protein-atlas-cqhrelt2uatfzhyt54udys.streamlit.app/)**
 > Search any human protein to see its atlas position, interactome, and clinical profile.
-<!-- /MAINTAINED -->
 
 ---
 
@@ -21,20 +17,17 @@ Underneath the UI, it's really an exercise in doing data engineering properly on
 
 ## What it does
 
-<!-- MAINTAINED: features -->
 - Maps ~20,000 human proteins to a 2D atlas using ESM-2 `t33_650M` embeddings and UMAP.
 - Renders a plain-English story card for any protein: what it does, where in the body, who it talks to, what goes wrong when broken, which drugs target it.
 - Cross-references inside story cards are clickable — jump straight from a protein to its interaction partners or drug targets. (Insulin links to its receptor INSR, for instance, because drugs target the receptor, not the hormone itself.)
 - Hand-written narratives for the top 100 culturally famous proteins (insulin, hemoglobin, EGFR, TP53, BRCA1, CFTR, etc.); LLM-generated rewrites for the remaining ~20,000.
-- Nearest-neighbor search by sequence — drop in any protein sequence and find its closest matches across the human proteome.
+- Sequence-similarity neighborhood — inspect each protein's top-20 closest neighbors across the human proteome by precomputed ESM-2 cosine similarity.
 - Searchable by gene symbol, UniProt accession, or protein name.
 - Per-protein amino acid composition tab: full sequence, plus its 20 amino acids ranked by abundance and colored by side-chain chemistry, with essential-amino-acid markers and tooltips.
 - 90-second guided tour for first-time visitors.
-<!-- /MAINTAINED -->
 
 ## Tech stack
 
-<!-- MAINTAINED: stack -->
 | Layer | Tool |
 |---|---|
 | Language | Python 3.11+ |
@@ -50,11 +43,9 @@ Underneath the UI, it's really an exercise in doing data engineering properly on
 | UI | Streamlit (Community Cloud) — queries MotherDuck directly |
 | Infrastructure-as-Code | OpenTofu |
 | LLM batch rewrites | Claude Haiku (Anthropic API) |
-<!-- /MAINTAINED -->
 
 ## Architecture
 
-<!-- MAINTAINED: diagram -->
 ```mermaid
 flowchart LR
     subgraph Sources["Public data sources"]
@@ -89,11 +80,9 @@ flowchart LR
 ```
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for design decisions and tradeoffs.
-<!-- /MAINTAINED -->
 
 ## Data sources
 
-<!-- MAINTAINED: sources -->
 All sources are public and permissively licensed. Joined on UniProt accession.
 
 | Source | Provides | License |
@@ -105,20 +94,18 @@ All sources are public and permissively licensed. Joined on UniProt accession.
 | [ChEMBL](https://www.ebi.ac.uk/chembl/) (v2) | quantitative drug bioactivity | CC-BY-SA 3.0 |
 
 See [docs/protein_atlas_data_source_manifest.md](./docs/protein_atlas_data_source_manifest.md) for fields, join keys, and refresh cadence, or the [dbt docs site](https://rm3006.github.io/human-protein-atlas/) for column-level definitions and lineage across every model.
-<!-- /MAINTAINED -->
 
 ## Project structure
 
-<!-- MAINTAINED: layout -->
 ```
 .
-├── CLAUDE.md                                # rules for Claude Code sessions
+├── AGENTS.md                                # AI agent rules (CLAUDE.md points here)
 ├── README.md                                # this file
 ├── ARCHITECTURE.md                          # technical design + decisions
-├── ROADMAP.md                               # 9-part build plan
 ├── SETUP.md                                 # prerequisites and account setup
 ├── LICENSE                                  # MIT (code)
 ├── docs/
+│   ├── v2_revamp_plan.md                    # active v2 architecture and roadmap
 │   ├── protein_atlas_curation_list.md       # 100 hand-curated proteins
 │   └── protein_atlas_data_source_manifest.md  # data sources, fields, joins, schema
 ├── infra/                                   # OpenTofu modules (R2 bucket)
@@ -140,7 +127,6 @@ See [docs/protein_atlas_data_source_manifest.md](./docs/protein_atlas_data_sourc
 ├── pyproject.toml
 └── .env.example
 ```
-<!-- /MAINTAINED -->
 
 ## Quickstart
 
@@ -167,8 +153,7 @@ uv run dagster dev -m atlas.definitions
 
 ## Status
 
-<!-- MAINTAINED: status -->
-**v1 complete** — [live demo](https://human-protein-atlas-cqhrelt2uatfzhyt54udys.streamlit.app/) · 20,431 proteins · 100 hand-authored narratives · 17,073 LLM rewrites.
+**v1 complete** — [live demo](https://human-protein-atlas-cqhrelt2uatfzhyt54udys.streamlit.app/) · 20,431 proteins · 100 hand-authored narratives · 17,073 LLM rewrites. See [docs/v2_revamp_plan.md](./docs/v2_revamp_plan.md) for the upcoming v2 revamp.
 
 - [x] Part 1 — Foundation + UniProt ingest
 - [x] Part 2 — Remaining data sources
@@ -179,20 +164,9 @@ uv run dagster dev -m atlas.definitions
 - [x] Part 7 — Polish: tour and design pass
 - [x] Part 8 — Amino acid composition atlas
 - [x] Part 9 — Documentation + deploy
-<!-- /MAINTAINED -->
 
 ## License
 
 Code: [MIT](./LICENSE).
 
 Data attribution to UniProt, STRING-DB, Human Protein Atlas, Open Targets, and ChEMBL under their respective licenses (see Data sources above).
-
----
-
-<!--
-This README is a CLAUDE-MAINTAINED file. Any change affecting scope, tech stack,
-architecture, data sources, or project status must update the corresponding section
-above. Auto-maintained sections are wrapped in "MAINTAINED: section_name" /
-"/MAINTAINED" HTML comment marker pairs. See CLAUDE.md "Documentation maintenance"
-for the trigger table and procedure.
--->

@@ -256,7 +256,7 @@ Open Targets is a UK-based consortium (EMBL-EBI, Sanger, GSK, Sanofi, Pfizer, Br
 Two slots on the story card:
 
 - **"When broken"** — disease associations (e.g., insulin → type 1 diabetes, type 2 diabetes, insulinoma)
-- **"Drugs that work with it"** — drug-target relationships, fully reconciled with disease evidence. **A drug attaches to the protein it acts *on* (the molecular target), not to a ligand.** So insulin the gene (INS, `P01308`) has *no drugs of its own* — the insulin analogs (Glargine, Degludec, Lispro, …) map to the insulin **receptor** INSR (`P06213`). The story card reaches them by linking ligand → receptor rather than synthesizing a drug list for the ligand (see the **Part 6** design rule in `ROADMAP.md`).
+- **"Drugs that work with it"** — drug-target relationships, fully reconciled with disease evidence. **A drug attaches to the protein it acts *on* (the molecular target), not to a ligand.** So insulin the gene (INS, `P01308`) has *no drugs of its own* — the insulin analogs (Glargine, Degludec, Lispro, …) map to the insulin **receptor** INSR (`P06213`). The story card reaches them by linking ligand → receptor rather than synthesizing a drug list for the ligand (see `ARCHITECTURE.md`, "Ligand → receptor → drug navigation").
 
 It also gives you a single composite confidence score per gene-disease pair that you can sort by.
 

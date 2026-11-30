@@ -1,8 +1,8 @@
-# SETUP.md — Prerequisites for the Protein Atlas Build
+# SETUP.md — Environment and Account Setup
 
-This checklist enumerates every account, token, and local tool required before Part 1 begins. Most steps are free; the only real costs are an estimated ~$10 in Anthropic API spend during Part 5 and ~$5–10 in Modal GPU spend during Part 4. Everything else fits in free tiers.
+Prerequisites, accounts, and environment variables required to run the Protein Atlas pipelines and warehouse locally. Most services fit inside free tiers; one-time batch runs (Anthropic Haiku rewrites and Modal ESM-2 GPU embeddings) are the only paid usage (covered by Modal free credits and an Anthropic spend cap).
 
-On completion, the following seven secret values exist in a gitignored `.env.local`:
+Copy `.env.example` to a gitignored `.env.local` with the following seven values:
 
 ```
 CLOUDFLARE_ACCOUNT_ID=...
@@ -16,54 +16,14 @@ ANTHROPIC_API_KEY=...
 
 ---
 
-## Phase A — Tools running locally
+## Local Tools
 
-Tools installed on the development machine. One-time install.
-
-### A1. Git
-- **Why**: version control; the project starts with `git init`.
-- **Used in**: every Part.
-- **Install**: `winget install Git.Git` (Windows) / `brew install git` (macOS) / the relevant package manager (Linux).
-- **Verify**: `git --version` returns a version.
-
-### A2. Python 3.11+
-- **Why**: the project's language. Modal and Dagster both require ≥3.11.
-- **Used in**: every Part.
-- **Install**: `winget install Python.Python.3.12` (Windows) / `brew install python@3.12` (macOS) / pyenv recommended on Linux.
-- **Verify**: `python --version` returns 3.11.x or higher.
-
-### A3. uv
-- **Why**: the project's Python package manager. Replaces pip + virtualenv + pip-tools; roughly 10× faster.
-- **Used in**: every Part.
-- **Install**: `powershell -c "irm https://astral.sh/uv/install.ps1 | iex"` (Windows) / `curl -LsSf https://astral.sh/uv/install.sh | sh` (macOS / Linux).
-- **Verify**: `uv --version` returns a version.
-
-### A4. OpenTofu
-- **Why**: provisions the Cloudflare R2 bucket via Infrastructure-as-Code in Part 1. Open-source fork of Terraform; identical `.tf` syntax.
-- **Used in**: Part 1 (provisioning); occasional updates later.
-- **Install**: `winget install OpenTofu.OpenTofu` (Windows) / `brew install opentofu` (macOS) / OpenTofu's install script on Linux.
-- **Verify**: `tofu version` returns a version.
-
-### A5. Claude Code
-- **Why**: the agentic CLI used to build the project, session by session.
-- **Used in**: every Part.
-- **Install**: `npm install -g @anthropic-ai/claude-code` (requires Node 18+).
-- **First-run setup**: `claude` inside the project folder triggers browser authentication.
-- **Verify**: `claude --version` returns a version.
-
----
-
-## Phase B — Code hosting
-
-### B1. GitHub
-- **Why**: code repository; CI runs on push.
-- **Used in**: every Part. The public link goes on the portfolio in Part 9.
-- **Cost**: free.
-- **Steps**:
-  1. Sign-in or registration at github.com.
-  2. Create a new repository (e.g. `protein-atlas`), **private** initially; flip to public in Part 9.
-  3. Do **not** initialize with a README, .gitignore, or license — the local repo will push as the source of truth.
-- **Note**: no secret required in `.env.local`. Git uses local credentials.
+| Tool | Requirement | Verify |
+|---|---|---|
+| Git | Any modern version | `git --version` |
+| Python | 3.11+ (required by Modal and Dagster) | `python --version` |
+| `uv` | Python package manager (`uv sync` creates `.venv`) | `uv --version` |
+| OpenTofu | 1.8+ (provisions Cloudflare R2 buckets under `infra/`) | `tofu version` |
 
 ---
 
@@ -192,16 +152,9 @@ Tools and services deliberately excluded from the stack:
 
 ## Verification checklist
 
-Part 1 can begin when **every** box is checked:
-
-- [ ] `git --version`, `python --version`, `uv --version`, `tofu version`, `claude --version` all return a version.
-- [ ] GitHub repo exists (private), no README initialized.
-- [ ] `.env.local` exists in the project root and contains all nine secret values listed at the top of this document.
-- [ ] `.env.local` is in `.gitignore` and not committed.
-- [ ] Cloudflare R2 dashboard shows the activated R2 service.
-- [ ] MotherDuck dashboard shows the `atlas` database.
+- [ ] `git --version`, `python --version`, `uv --version`, and `tofu version` all return versions.
+- [ ] `.env.local` exists in the project root, is gitignored, and contains all seven secret values listed above.
+- [ ] Cloudflare R2 dashboard shows R2 active (for v2 Bronze Iceberg, token also requires R2 Data Catalog scope).
+- [ ] MotherDuck dashboard shows the `atlas` database and persistent R2 secret (`REGION 'auto'`).
 - [ ] Modal dashboard shows an authenticated workspace.
 - [ ] Anthropic console shows an API key and an active monthly budget cap.
-
-
-When the checklist is green, Claude Code can be opened in the project folder using the standard opening prompt from `ROADMAP.md` Part 1.

@@ -13,10 +13,10 @@
 # the UI never imports directly, but they are the heavy C-extension libraries
 # that can segfault, so they are pinned explicitly here to make every Streamlit
 # Cloud reboot deterministic.
-streamlit==1.59.2
-plotly==6.9.0
+streamlit==1.58.0
+plotly==6.8.0
 duckdb==1.5.2
 streamlit-searchbox==0.1.24
 pyarrow==24.0.0
-numpy==2.5.1
+numpy==2.4.6
 pandas==3.0.3

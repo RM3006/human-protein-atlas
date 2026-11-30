@@ -1,9 +1,8 @@
 # ARCHITECTURE.md — Protein Atlas
 
 This document explains **how** the atlas is built and **why** it's built that way. For
-**what** it does, see [README.md](./README.md); for **when** each piece was built, see
-[ROADMAP.md](./ROADMAP.md); for the rationale behind individual decisions (including ones
-later reversed), see `MEMORY.md`.
+**what** it does, see [README.md](./README.md); for the active v2 revamp plan, see
+[docs/v2_revamp_plan.md](./docs/v2_revamp_plan.md).
 
 > **On stack size**: this dataset is laptop-sized (~20k proteins, sub-million-row facts).
 > The multi-cloud stack — Modal, MotherDuck, R2, Dagster, dbt — was chosen as a
@@ -74,7 +73,7 @@ custom DAG-wiring beyond Dagster's automatic dependency inference from asset I/O
 | `pipelines/atlas/assets/ingest/` | One Dagster asset per public source: `uniprot.py`, `string.py`, `hpa.py`, `opentargets.py`. Each fetches from its source's native format (REST JSON, bulk TSV.gz, Parquet) and writes Bronze Parquet via `R2Resource`. |
 | `pipelines/atlas/assets/ml/` | `embeddings.py` — the Dagster asset: reads `dim_protein.sequence`, batches through Modal, runs UMAP locally, writes `fact_embedding` (MotherDuck). `neighbors.py` — reads `fact_embedding`, computes each protein's top-20 cosine-similarity neighbors with numpy, writes `fact_protein_neighbor` (MotherDuck). `modal_esm2.py` — the Modal `App` definition (GPU image + `embed_batch`); runs only inside Modal's container, excluded from local type-checking. |
 | `pipelines/atlas/assets/llm/` | `rewrites.py` — Anthropic Batch API submission/polling for the `function_friendly` rewrites (Part 5). |
-| `pipelines/atlas/resources/r2.py` | `R2Resource` — the single boto3 S3 client wrapper every ingest/ML asset goes through to read/write Bronze Parquet (CLAUDE.md rule 3). |
+| `pipelines/atlas/resources/r2.py` | `R2Resource` — the single boto3 S3 client wrapper every ingest/ML asset goes through to read/write Bronze Parquet (`AGENTS.md`). |
 | `pipelines/atlas/definitions.py` | Dagster code location: wires the three asset packages + `R2Resource`, loads `.env.local`. |
 | `models/staging/` | 9 views, one per Bronze source (`stg_uniprot`, `stg_string`, `stg_hpa`, `stg_ot_targets`, `stg_ot_diseases`, `stg_ot_associations`, `stg_ot_drugs`, `stg_ot_drug_molecules`, `stg_llm_rewrites`) — each reads via `{{ source('bronze', ...) }}`, declared in `_sources.yml` and backed by a passthrough view (`bronze.<name>`) created by the `on-run-start` hook in `dbt_project.yml`. `source_root` defaults to `r2://atlas-raw` in prod; CI overrides it to `models/fixtures/bronze` (empty-schema stubs) so the full DAG builds without credentials. |
 | `models/marts/` | The Gold star schema: `dim_protein`, `dim_disease`, `dim_drug`, `fact_protein_tissue`, `fact_interaction`, `fact_protein_disease`, `fact_drug_target_disease`, `fact_protein_aa_composition`. All cross-mart joins use `uniprot_accession`. |
@@ -95,10 +94,10 @@ custom DAG-wiring beyond Dagster's automatic dependency inference from asset I/O
 ### Bronze (R2 Parquet) as a mandatory landing zone
 - **Used**: every ingest asset lands raw, source-shaped Parquet in `r2://atlas-raw/{source}/v{version}/` before any modeling happens.
 - **Considered**: writing straight into MotherDuck from the ingest assets.
-- **Why**: Bronze is the replay/audit layer — if a dbt model needs to change, it re-reads R2 instead of re-hitting rate-limited public APIs. R2 has no egress fees, which matters because MotherDuck reads it directly via `httpfs` on every `dbt run`. One asset per source (and per Open Targets dataset — 4 separate assets, not one multi-output asset) gives independent re-run granularity, satisfying the idempotent-asset rule (CLAUDE.md rule 4).
+- **Why**: Bronze is the replay/audit layer — if a dbt model needs to change, it re-reads R2 instead of re-hitting rate-limited public APIs. R2 has no egress fees, which matters because MotherDuck reads it directly via `httpfs` on every `dbt run`. One asset per source (and per Open Targets dataset — 4 separate assets, not one multi-output asset) gives independent re-run granularity, satisfying the idempotent-asset invariant (`AGENTS.md`).
 
 ### `uniprot_accession` as the only cross-database join key
-- **Used**: every mart joins on `uniprot_accession` (CLAUDE.md rule 1); `amino_acid_code` in `fact_protein_aa_composition` is a separate, intentionally-distinct lookup key into the `seed_amino_acids` glossary, not a cross-database join.
+- **Used**: every mart joins on `uniprot_accession` (`AGENTS.md`); `amino_acid_code` in `fact_protein_aa_composition` is a separate, intentionally-distinct lookup key into the `seed_amino_acids` glossary, not a cross-database join.
 - **Considered**: gene symbol.
 - **Why**: gene symbols are many-to-many with UniProt accessions and drift across releases. Accessions are stable and recoverable from every source — including STRING, whose ENSP identifiers needed a 4-tier alias-resolution fallback (Part 5) to reach ~99.78% mapping coverage onto `uniprot_accession`, up from ~11% with a naive single-step join.
 
@@ -140,12 +139,12 @@ custom DAG-wiring beyond Dagster's automatic dependency inference from asset I/O
 ### Ligand → receptor → drug navigation (no synthesized drug lists)
 - **Used**: `fact_drug_target_disease` attaches a drug only to its molecular target. A ligand like insulin (`P01308`) shows zero drugs on its own card; its receptor INSR (`P06213`) is a clickable interaction partner whose card lists the insulin analogs.
 - **Considered**: deriving a ligand's drug list from its STRING interaction partners, or from proteins sharing a disease association.
-- **Why** (verified against live data, see `MEMORY.md`): insulin's top STRING partners include both INSR (correct — 25 drugs) and IGF1R (20 oncology-antibody drugs, biologically wrong for insulin) at similar `combined_score`, with no field to disambiguate; a shared-disease join instead pulls in the entire disease pharmacopeia. Neither derivation is reliable without a new ligand–receptor data source (parked for v2, no new dependency added now — CLAUDE.md rule 6). Rather than invent a link (CLAUDE.md rule 5), the UI relies on the real interaction edge to let the user navigate to the correct card themselves.
+- **Why** (verified against live data): insulin's top STRING partners include both INSR (correct — 25 drugs) and IGF1R (20 oncology-antibody drugs, biologically wrong for insulin) at similar `combined_score`, with no field to disambiguate; a shared-disease join instead pulls in the entire disease pharmacopeia. Neither derivation is reliable without a new ligand–receptor data source (parked for v2, no unplanned dependency added). Rather than invent a link (`AGENTS.md`), the UI relies on the real interaction edge to let the user navigate to the correct card themselves.
 
 ### Two-tier editorial content, one UI
 - **Used**: `dim_protein.is_curated` is `TRUE` for exactly 100 proteins (`models/seeds/dim_protein_editorial.csv`, hand-written `tagline`/`function_friendly`); the remaining ~20,331 get Claude Haiku batch rewrites of `function_raw` into the same fields, rendered by the identical card layout. Proteins with no UniProt function text (3,258) get a literal "No information available."
 - **Considered**: a visually distinct treatment (badges, separate layout) for curated vs. generated content.
-- **Why**: the editorial effort lives in the *data* layer (the curation list + a rewrite prompt that's explicitly forbidden from inventing claims beyond `function_raw`, CLAUDE.md rule 5), not a UI fork — the reader shouldn't be able to tell which tier a given card came from.
+- **Why**: the editorial effort lives in the *data* layer (the curation list + a rewrite prompt that's explicitly forbidden from inventing claims beyond `function_raw`, per `AGENTS.md`), not a UI fork — the reader shouldn't be able to tell which tier a given card came from.
 
 ### ChEMBL deferred to v2
 - **Used (v1)**: Open Targets' aggregated drug-target-disease dataset covers `fact_drug_target_disease`.
@@ -164,4 +163,4 @@ custom DAG-wiring beyond Dagster's automatic dependency inference from asset I/O
 - **ESM-2 context window**: 1022-residue cap (1024-token context minus `<cls>`/`<eos>`); 2,302 of 20,431 proteins are truncated. `was_truncated` is stored but does not exclude a protein from embedding or display.
 - **`fact_protein_neighbor`**: 20,431 proteins × 20 neighbors ≈ 409k rows. Recreated wholesale by the `protein_neighbors` asset on each run (same `CREATE OR REPLACE TABLE` pattern as `fact_embedding`) — no incremental path, so a partial re-embed still requires a full neighbor recompute.
 - **Streamlit Community Cloud**: single instance, no horizontal scaling, no auth. Sleeps after ~7 days with no browser sessions — plain HTTP pings do not count; Streamlit tracks WebSocket connections. Mitigated by `.github/workflows/keep-app-alive.yml`, which loads the full app URL in headless Chromium (Playwright) every 10 hours, establishing the WebSocket session that resets the sleep timer. A separate workflow (`.github/workflows/repo-heartbeat.yml`) runs daily, checks days elapsed since the last commit via `git log`, and pushes one empty commit only when that count reaches 59 — preventing GitHub from disabling scheduled workflows after 60 days of no push activity, without hardcoded dates. `apps/ui/requirements.txt` must be manually kept in sync with `pyproject.toml`'s version constraints for the 4 packages it lists.
-- **CI gate**: `ruff`, `pyright --strict`, and `pytest` (100 tests across `pipelines/atlas`, `apps/ui`, and dbt) must all pass before merge. Every Dagster asset and dbt model is idempotent — safe to rerun without manual cleanup (CLAUDE.md rule 4).
+- **CI gate**: `ruff`, `pyright --strict`, and `pytest` (100 tests across `pipelines/atlas`, `apps/ui`, and dbt) must all pass before merge. Every Dagster asset and dbt model is idempotent — safe to rerun without manual cleanup (`AGENTS.md`).
