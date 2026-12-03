@@ -1,6 +1,8 @@
 """Unified dagster-dbt orchestration for Silver staging views and Gold marts."""
 
 import os
+import subprocess
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -51,6 +53,26 @@ def _init_dbt_project() -> DbtProject:
         target=parse_target,
     )
     project.prepare_if_dev()
+    # 2. Auto-compile manifest.json on fresh checkouts when prepare_if_dev skips.
+    if not project.manifest_path.exists():
+        subprocess.run(
+            [
+                sys.executable,
+                "-W",
+                "ignore::RuntimeWarning:runpy",
+                "-m",
+                "dbt.cli.main",
+                "parse",
+                "--quiet",
+                "--project-dir",
+                str(DBT_PROJECT_DIR),
+                "--profiles-dir",
+                str(DBT_PROJECT_DIR),
+                "--target",
+                parse_target,
+            ],
+            check=True,
+        )
     return project
 
 
