@@ -36,8 +36,8 @@ SELECT
     p.protein_class,
     p.subcellular_location,
     p.family_group,
-    fpt.tissue            AS tissue_specificity,
-    fpt.expression_level  AS tissue_distribution,
+    p.tissue_specificity,
+    p.tissue_distribution,
 
     -- Top 5 interaction partners ordered by confidence
     (
@@ -108,6 +108,4 @@ SELECT
     ) AS approved_drugs
 
 FROM {{ ref('dim_protein') }} p
-LEFT JOIN {{ ref('fact_protein_tissue') }} fpt
-    ON p.uniprot_accession = fpt.uniprot_accession
 WHERE p.uniprot_accession = '{{ var("accession", "P01308") }}'

@@ -18,6 +18,8 @@ dependencies = [
     "streamlit>=1.40",
     "plotly>=5.24",
     "streamlit-searchbox>=0.1.24",
+    "pyiceberg[pyarrow,s3fs]>=0.12.0",
+    "dagster-dbt>=0.29.31",
 ]
 
 [dependency-groups]

@@ -12,7 +12,6 @@ so it is never fully decompressed in memory.
 
 import gzip
 import io
-from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -20,7 +19,8 @@ import polars as pl
 from dagster import AssetExecutionContext, MaterializeResult, MetadataValue, asset
 
 from atlas.logging import logger
-from atlas.resources.r2 import R2Resource
+from atlas.resources.http import IterBytesIO
+from atlas.resources.iceberg import IcebergResource
 
 STRING_VERSION = "12.0"
 _SPECIES = "9606"
@@ -133,32 +133,6 @@ def fetch_aliases(client: httpx.Client) -> dict[str, str]:
     return resolve_string_ids(rows)
 
 
-class _IterBytesIO(io.RawIOBase):
-    """Wrap httpx's ``iter_bytes()`` as a ``RawIOBase`` so ``gzip.open`` can read it.
-
-    This enables streaming gzip decompression from an HTTP response without
-    buffering the entire compressed body in memory.
-    """
-
-    def __init__(self, chunks: Iterator[bytes]) -> None:
-        self._chunks = chunks
-        self._buf = b""
-
-    def readable(self) -> bool:
-        return True
-
-    def readinto(self, b: bytearray) -> int:  # pyright: ignore[reportIncompatibleMethodOverride]
-        while not self._buf:
-            try:
-                self._buf = next(self._chunks)
-            except StopIteration:
-                return 0
-        n = min(len(b), len(self._buf))
-        b[:n] = self._buf[:n]
-        self._buf = self._buf[n:]
-        return n
-
-
 def stream_interactions(client: httpx.Client, id_map: dict[str, str]) -> pl.DataFrame:
     """Stream the STRING links file and return resolved, filtered interactions.
 
@@ -176,7 +150,7 @@ def stream_interactions(client: httpx.Client, id_map: dict[str, str]) -> pl.Data
         headers={"Accept-Encoding": "identity"},
     ) as response:
         response.raise_for_status()
-        raw = _IterBytesIO(response.iter_bytes(chunk_size=65536))
+        raw = IterBytesIO(response.iter_bytes(chunk_size=65536))
         with gzip.open(io.BufferedReader(raw)) as gz:  # pyright: ignore[reportArgumentType]
             next(gz)  # skip header: "protein1 protein2 combined_score"
             for line in gz:
@@ -208,14 +182,14 @@ def stream_interactions(client: httpx.Client, id_map: dict[str, str]) -> pl.Data
 
 @asset(group_name="ingest", compute_kind="python")
 def string_interactions_raw(
-    context: AssetExecutionContext, r2: R2Resource
+    context: AssetExecutionContext, iceberg: IcebergResource
 ) -> MaterializeResult[Any]:
     """Human protein-protein interactions from STRING-DB, resolved to UniProt.
 
-    Produces: Parquet of (uniprot_a, uniprot_b, combined_score) triplets with
+    Produces: Iceberg table of (uniprot_a, uniprot_b, combined_score) triplets with
               combined_score >= 700 and both endpoints mapped to UniProt accessions.
-    Depends on: STRING-DB bulk download files v12.0 and the R2 resource.
-    Lands at: r2://atlas-raw/string/v12.0/string_interactions.parquet.
+    Depends on: STRING-DB bulk download files v12.0 and the Iceberg resource.
+    Lands at: ``bronze.string`` in R2 Data Catalog (``atlas-bronze-iceberg``).
     """
     with httpx.Client(timeout=120.0) as client:
         logger.info("Fetching STRING aliases (%s)...", ALIASES_URL)
@@ -225,13 +199,20 @@ def string_interactions_raw(
         logger.info("Streaming STRING interactions (%s)...", LINKS_URL)
         df = stream_interactions(client, id_map)
 
-    r2.write_parquet(df, R2_KEY)
-    context.log.info("Wrote %d interactions to r2://%s/%s", df.height, r2.bucket, R2_KEY)
+    # 1. Commit the resolved STRING interactions snapshot to Bronze Iceberg.
+    snapshot_id = iceberg.write_table(df, "string", release=STRING_VERSION)
+    context.log.info(
+        "Wrote %d interactions to %s.string (snapshot %d)",
+        df.height,
+        iceberg.namespace,
+        snapshot_id,
+    )
     return MaterializeResult(
         metadata={
             "num_records": MetadataValue.int(df.height),
             "string_version": MetadataValue.text(STRING_VERSION),
-            "r2_key": MetadataValue.text(R2_KEY),
+            "iceberg_table": MetadataValue.text(f"{iceberg.namespace}.string"),
+            "snapshot_id": MetadataValue.int(snapshot_id),
             "preview": MetadataValue.md(f"```\n{df.head(5)}\n```"),
         }
     )

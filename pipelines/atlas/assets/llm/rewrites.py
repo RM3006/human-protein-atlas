@@ -19,16 +19,19 @@ Workflow: run this asset BEFORE running `dbt run`, so stg_llm_rewrites has data 
 
 import json
 import os
+import tempfile
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, cast
 
 import anthropic
 import duckdb
 import polars as pl
-from dagster import AssetExecutionContext, Config, MaterializeResult, MetadataValue, asset
+from dagster import AssetExecutionContext, AssetKey, Config, MaterializeResult, MetadataValue, asset
 
 from atlas.logging import logger
+from atlas.resources.iceberg import IcebergResource
 from atlas.resources.r2 import R2Resource
 
 MODEL_ID = "claude-haiku-4-5-20251001"
@@ -202,22 +205,67 @@ def _collect_results(
     return results
 
 
-@asset(group_name="llm", compute_kind="anthropic")
+def _write_motherduck_bronze_rewrites(conn: duckdb.DuckDBPyConnection, df: pl.DataFrame) -> None:
+    """Materialize ``bronze.llm_rewrites`` in MotherDuck from a local Parquet staging file."""
+    # 1. Stage the DataFrame to a temporary Parquet file for fast MotherDuck ingestion.
+    fd, tmp_path = tempfile.mkstemp(suffix=".parquet")
+    os.close(fd)
+    parquet_file = Path(tmp_path)
+    try:
+        df.write_parquet(parquet_file)
+        conn.execute("CREATE SCHEMA IF NOT EXISTS bronze")
+        existing_row = conn.execute(
+            "SELECT table_type FROM information_schema.tables "
+            "WHERE table_schema = 'bronze' AND table_name = 'llm_rewrites'"
+        ).fetchone()
+        if existing_row is not None and str(existing_row[0]) == "VIEW":
+            conn.execute("DROP VIEW IF EXISTS bronze.llm_rewrites")
+        conn.execute(
+            f"CREATE OR REPLACE TABLE bronze.llm_rewrites AS "
+            f"SELECT * FROM read_parquet('{parquet_file.as_posix()}')"
+        )
+    finally:
+        parquet_file.unlink(missing_ok=True)
+
+
+@asset(deps=[AssetKey("stg_uniprot")], group_name="llm", compute_kind="anthropic")
 def protein_llm_rewrites(
     context: AssetExecutionContext,
     config: RewritesConfig,
     r2: R2Resource,
+    iceberg: IcebergResource,
 ) -> MaterializeResult[Any]:
-    """Plain-English rewrites of UniProt function text for all dim_protein rows.
+    """Plain-English rewrites of UniProt function text for all stg_uniprot rows.
 
-    Produces: protein_rewrites.parquet in R2 (atlas-raw/llm/v2026_06/).
-    Depends on: dim_protein in MotherDuck (must exist before this asset runs).
-    Lands at: R2 atlas-raw/llm/v2026_06/protein_rewrites.parquet; read by stg_llm_rewrites.
+    Produces: ``bronze.llm_rewrites`` in R2 Iceberg and MotherDuck ``bronze.llm_rewrites``.
+    Depends on: ``stg_uniprot`` in MotherDuck (must exist before this asset runs).
+    Lands at: Bronze Iceberg ``bronze.llm_rewrites`` and MotherDuck; read by ``stg_llm_rewrites``.
     Set config.limit to a small number for smoke testing; set config.force=true to regenerate.
     """
-    out_key = R2_KEY if config.limit is None else R2_KEY_TEST
+    is_smoke_test = config.limit is not None
+    out_key = R2_KEY if not is_smoke_test else R2_KEY_TEST
 
-    if not config.force and r2.exists(out_key):
+    if not config.force and not is_smoke_test and iceberg.table_exists("llm_rewrites"):
+        context.log.info(
+            "Iceberg table bronze.llm_rewrites already exists — skipping API call. "
+            "Set force=true in run config to regenerate."
+        )
+        existing = iceberg.read_table("llm_rewrites")
+        token = os.environ["MOTHERDUCK_TOKEN"]
+        conn = duckdb.connect(f"md:atlas?motherduck_token={token}")
+        try:
+            _write_motherduck_bronze_rewrites(conn, existing)
+        finally:
+            conn.close()
+        return MaterializeResult(
+            metadata={
+                "num_proteins": MetadataValue.int(existing.height),
+                "skipped": MetadataValue.text("exists_in_iceberg"),
+                "iceberg_table": MetadataValue.text(f"{iceberg.namespace}.llm_rewrites"),
+            }
+        )
+
+    if not config.force and is_smoke_test and r2.exists(out_key):
         context.log.info(
             "R2 key %s already exists — skipping API call. "
             "Set force=true in run config to regenerate.",
@@ -235,12 +283,13 @@ def protein_llm_rewrites(
     token = os.environ["MOTHERDUCK_TOKEN"]
     conn = duckdb.connect(f"md:atlas?motherduck_token={token}")
 
+    # 1. Read source descriptions from stg_uniprot so dim_protein can depend downstream.
     rows = conn.execute(
         "SELECT uniprot_accession, gene_symbol, protein_name, function_raw "
-        "FROM dim_protein "
+        "FROM stg_uniprot "
         "ORDER BY uniprot_accession"
     ).fetchall()
-    context.log.info("Read %d proteins from dim_protein", len(rows))
+    context.log.info("Read %d proteins from stg_uniprot", len(rows))
 
     proteins: list[tuple[str, str | None, str | None, str | None]] = [
         (r[0], r[1], r[2], r[3]) for r in rows
@@ -312,8 +361,33 @@ def protein_llm_rewrites(
     )
 
     df = build_rewrite_df(accessions, function_friendlies, taglines, datetime.now(UTC))
-    r2.write_parquet(df, out_key)
-    context.log.info("Written %d rows to R2 key %s", df.height, out_key)
+    if is_smoke_test:
+        r2.write_parquet(df, out_key)
+        context.log.info("Written %d smoke-test rows to R2 key %s", df.height, out_key)
+        conn.close()
+        return MaterializeResult(
+            metadata={
+                "num_proteins": MetadataValue.int(len(accessions)),
+                "num_function_friendly": MetadataValue.int(n_ff),
+                "num_taglines": MetadataValue.int(n_tl),
+                "num_batches": MetadataValue.int(len(batch_ids)),
+                "model_id": MetadataValue.text(MODEL_ID),
+                "r2_key": MetadataValue.text(out_key),
+            }
+        )
+
+    # 2. Commit full rewrites to Bronze Iceberg and sync into MotherDuck bronze.llm_rewrites.
+    snapshot_id = iceberg.write_table(df, "llm_rewrites", release=LLM_VERSION)
+    try:
+        _write_motherduck_bronze_rewrites(conn, df)
+    finally:
+        conn.close()
+    context.log.info(
+        "Written %d rows to %s.llm_rewrites (snapshot %d) and MotherDuck",
+        df.height,
+        iceberg.namespace,
+        snapshot_id,
+    )
 
     return MaterializeResult(
         metadata={
@@ -322,6 +396,7 @@ def protein_llm_rewrites(
             "num_taglines": MetadataValue.int(n_tl),
             "num_batches": MetadataValue.int(len(batch_ids)),
             "model_id": MetadataValue.text(MODEL_ID),
-            "r2_key": MetadataValue.text(out_key),
+            "iceberg_table": MetadataValue.text(f"{iceberg.namespace}.llm_rewrites"),
+            "snapshot_id": MetadataValue.int(snapshot_id),
         }
     )

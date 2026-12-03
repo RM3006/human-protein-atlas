@@ -15,7 +15,12 @@ import zipfile
 
 import polars as pl
 
-from atlas.assets.ingest.hpa import RAW_SCHEMA, parse_hpa_tsv
+from atlas.assets.ingest.hpa import (
+    RAW_SCHEMA,
+    TISSUE_RAW_SCHEMA,
+    parse_hpa_tissue_consensus_tsv,
+    parse_hpa_tsv,
+)
 
 # Minimal HPA v24 TSV with two proteins (insulin appears twice to test deduplication).
 _HPA_TSV_BYTES = (
@@ -112,3 +117,18 @@ def test_hpa_asset_parse_roundtrip_through_zip() -> None:
     df = parse_hpa_tsv(content)
     assert df.height == 2
     assert df.item(0, "uniprot_accession") == "P01308"
+
+
+def test_parse_hpa_tissue_consensus_tsv_parses_ntpm_and_dedups() -> None:
+    tsv = (
+        b"Gene\tGene name\tTissue\tnTPM\n"
+        b"ENSG00000254647\tINS\tpancreas\t12345.6\n"
+        b"ENSG00000254647\tINS\tliver\t0.0\n"
+        b"ENSG00000254647\tINS\tpancreas\t999.0\n"
+    )
+    df = parse_hpa_tissue_consensus_tsv(tsv)
+    assert dict(df.schema) == TISSUE_RAW_SCHEMA
+    assert df.height == 2
+    pancreas = df.filter(pl.col("tissue_name") == "pancreas")  # pyright: ignore[reportUnknownMemberType]
+    assert pancreas.item(0, "ensembl_gene_id") == "ENSG00000254647"
+    assert pancreas.item(0, "ntpm") == 12345.6

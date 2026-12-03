@@ -16,27 +16,31 @@ CREATE TABLE dim_protein (
     uniprot_accession VARCHAR, gene_symbol VARCHAR, protein_name VARCHAR,
     sequence_length INTEGER, sequence VARCHAR, pfam_id VARCHAR, function_raw VARCHAR,
     function_friendly VARCHAR, tagline VARCHAR, is_curated BOOLEAN,
+    tissue_specificity VARCHAR, tissue_distribution VARCHAR,
     protein_class VARCHAR, subcellular_location VARCHAR, family_group VARCHAR
 );
 INSERT INTO dim_protein VALUES
 ('P01308','INS','Insulin',110,'MALWMRLLPLLALLALWGPDPAAA','PF00049',
  'Insulin decreases blood glucose.',
  'Insulin is the hormone that manages blood sugar.','the blood-sugar hormone',TRUE,
+ 'Tissue enhanced (pancreas)','Detected in single',
  'Predicted secreted proteins','Secreted','Secreted'),
 ('P06213','INSR','Insulin receptor',1382,'MGTGTSHPAFLVLGCLLTGLSLILCQLSLP','PF07714',
  'Receptor tyrosine kinase.',
  'INSR is the docking station for insulin on cells.','insulin docking station',TRUE,
+ NULL,NULL,
  'Enzymes','Plasma membrane','Enzymes'),
 ('P08069','IGF1R','Insulin-like growth factor 1 receptor',1367,
  'MKSGSGGGSPTSLWGLLFLSAALSLWPTS','PF07714',
  'Receptor tyrosine kinase.','IGF1R is a growth receptor.','growth receptor',FALSE,
+ NULL,NULL,
  'Enzymes','Plasma membrane','Enzymes');
 
 CREATE TABLE fact_protein_tissue (
-    uniprot_accession VARCHAR, tissue VARCHAR, expression_level VARCHAR
+    uniprot_accession VARCHAR, tissue_name VARCHAR, ntpm DOUBLE, tissue_rank INTEGER
 );
 INSERT INTO fact_protein_tissue VALUES
-('P01308','Tissue enhanced (pancreas)','Detected in single');
+('P01308','pancreas',12500.0,1);
 
 CREATE TABLE fact_interaction (
     uniprot_a VARCHAR, uniprot_b VARCHAR, combined_score INTEGER

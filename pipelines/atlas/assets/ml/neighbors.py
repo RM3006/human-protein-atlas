@@ -22,7 +22,7 @@ from typing import Any
 import duckdb
 import numpy as np
 import polars as pl
-from dagster import AssetExecutionContext, MaterializeResult, MetadataValue, asset
+from dagster import AssetExecutionContext, AssetKey, MaterializeResult, MetadataValue, asset
 from numpy.typing import NDArray
 
 NEIGHBOR_K = 20
@@ -73,7 +73,7 @@ def top_k_neighbors(
     )
 
 
-@asset(group_name="ml", compute_kind="duckdb")
+@asset(deps=[AssetKey("protein_embeddings")], group_name="ml", compute_kind="duckdb")
 def protein_neighbors(context: AssetExecutionContext) -> MaterializeResult[Any]:
     """Top-20 cosine-similarity neighbors for every protein in fact_embedding.
 

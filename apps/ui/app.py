@@ -58,17 +58,17 @@ def _h(v: str) -> str:
     return html.escape(html.unescape(v))
 
 
-def _secret(name: str) -> str:
-    """Read a credential from st.secrets, falling back to the environment."""
+def _optional_secret(name: str) -> str | None:
+    """Read an optional credential from st.secrets or the environment."""
     try:
         return str(st.secrets[name])
     except Exception:
-        return os.environ[name]
+        return os.environ.get(name)
 
 
-@st.cache_resource
+@st.cache_resource(ttl="6h")
 def get_conn() -> Any:
-    return data.connect_motherduck(_secret("MOTHERDUCK_TOKEN"))
+    return data.connect_serving(_optional_secret)
 
 
 @st.cache_data(show_spinner="Loading the protein atlas…")

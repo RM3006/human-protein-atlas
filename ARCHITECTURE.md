@@ -4,64 +4,55 @@ This document explains **how** the atlas is built and **why** it's built that wa
 **what** it does, see [README.md](./README.md); for the active v2 revamp plan, see
 [docs/v2_revamp_plan.md](./docs/v2_revamp_plan.md).
 
-> **On stack size**: this dataset is laptop-sized (~20k proteins, sub-million-row facts).
-> The multi-cloud stack — Modal, MotherDuck, R2, Dagster, dbt — was chosen as a
-> deliberate learning exercise across those tools, not because the data demands them. At
-> this scale, local DuckDB + a single Parquet file could serve the same
-> product. The stack choices are intentional; they are not accidental over-engineering.
-> (Qdrant Cloud was part of this stack through Part 4–8; dropped in Part 9 in favor of a
-> precomputed neighbor table — see "Nearest-neighbor lookup" below.)
+> **On stack size**: this dataset stays compact (~20k proteins, multi-million-row bioactivity and evidence facts under 1 GB total).
+> The multi-cloud stack — Modal, MotherDuck, Cloudflare R2 + R2 Data Catalog (Iceberg), Dagster, dbt — was chosen as a
+> deliberate data-engineering architecture exercise, while keeping ongoing hosting at **\$0/month**.
+> (Qdrant Cloud was dropped in Part 9 in favor of a precomputed neighbor table; live UI reads were moved off MotherDuck onto R2 Gold Parquet + in-process DuckDB in v2 Phase 1.)
 
 ---
 
 ## 1. System topology — end-to-end data lifecycle
 
-The atlas is a batch pipeline feeding a read-only serving layer. There is no live
-request path from a public source to the UI — every hop below runs offline, on a
-schedule the operator controls, and the UI only ever reads pre-computed tables.
+The atlas is a unified batch lakehouse (`ingest → Iceberg Bronze → MotherDuck Silver/Gold → R2 Serving Parquet`). There is no live request path from a public source or from the public Streamlit UI to MotherDuck — every hop up to serving export runs offline, and public visitors query pre-sorted Parquet files loaded into an in-process read-only DuckDB engine.
 
 ```
-Public sources                Bronze (R2)              Silver/Gold (MotherDuck)
-───────────────                ──────────              ────────────────────────
-UniProt REST API   ─HTTPS/REST→  r2://atlas-raw/        ─dbt-duckdb (httpfs,─→  staging views
-STRING bulk .tsv.gz─HTTPS GET→   {source}/v{version}/    R2 secret on MD)        (1:1 per source)
-HPA proteinatlas.tsv─HTTPS GET→  *.parquet                                       ──dbt SQL──→
-Open Targets Parquet─HTTPS GET→                                                  Gold marts
-                                                                                  (dim_*, fact_*)
+Public sources                Bronze (R2 Iceberg)         Warehouse (MotherDuck)
+──────────────                ───────────────────         ──────────────────────
+UniProt REST API  ─HTTPS→     atlas-bronze-iceberg        bronze_sync (local DuckDB 1.5.2 bridge)
+STRING TSV.gz     ─HTTPS→     (PyIceberg REST Catalog, ─→ bronze.* tables (dev) / fixtures (ci)
+HPA proteome/RNA  ─HTTPS→      atomic snapshots)          ──dbt-duckdb staging (stg_*)──→
+gnomAD / Reactome ─HTTPS→                                 Gold star schema + SCD2 snapshots
+Open Targets (x7) ─HTTPS→                                 (dim_*, fact_*, mart_*, snapshots.*)
+ChEMBL 37 SQLite  ─DuckDB filter→
 
-ML branch (parallel, depends on dim_protein)
-─────────────────────────────────────────────
-dim_protein.sequence ─DuckDB read→ embeddings asset
-  ─modal.Function.from_name(...).map()→  Modal A10G containers (ESM-2 t33_650M)
-  ←(embedding[1280], was_truncated)──────┘
-  ─local UMAP (CPU)→ umap_x, umap_y
-  ─Parquet→CREATE OR REPLACE TABLE→ MotherDuck fact_embedding
-  ─DuckDB read of fact_embedding→ neighbors asset
-  ─numpy cosine top-k (CPU)→ fact_protein_neighbor
-  ─Parquet→CREATE OR REPLACE TABLE→ MotherDuck fact_protein_neighbor
+ML & LLM branch (acyclic, reads stg_uniprot — never dim_protein)
+────────────────────────────────────────────────────────────────
+stg_uniprot.sequence ─→ protein_embeddings (Modal A10G ESM-2 t33_650M + local UMAP)
+                       ─→ ml.fact_embedding ─→ protein_neighbors ─→ ml.fact_protein_neighbor ─→ Gold marts
+stg_uniprot.function_raw ─→ protein_llm_rewrites (Anthropic Haiku Batch)
+                       ─→ bronze.llm_rewrites ─→ stg_llm_rewrites ─→ dim_protein
 
-Serving
-───────
-Browser ─Streamlit's own protocol→ Streamlit Community Cloud
-  apps/ui/data.py ─duckdb.connect("md:atlas?motherduck_token=...")→ MotherDuck
+Serving (0 MotherDuck compute hours/month for public traffic)
+─────────────────────────────────────────────────────────────
+MotherDuck Gold marts (16 tables) ─export_serving_marts→ r2://atlas-serving/v2/*.parquet (~75 MB)
+  ─connect_serving (in-process DuckDB, 400 MB cap, conn.cursor())→ Streamlit UI
+  (dev toggle: DATA_BACKEND=motherduck connects apps/ui/data.py directly to md:atlas)
 ```
 
 **Protocols at each boundary**:
 
 | Boundary | Protocol / mechanism |
 |---|---|
-| Public sources → ingest assets | HTTPS REST (UniProt, paginated) or plain HTTPS GET with streaming gzip decompression (STRING, HPA, Open Targets) |
-| Ingest assets → R2 | `boto3` S3 client against `https://{account_id}.r2.cloudflarestorage.com` (R2 is S3-compatible; `region="auto"`) |
-| R2 → MotherDuck | `dbt-duckdb` → MotherDuck (`md:atlas`), reading `r2://atlas-raw/...` via the `httpfs` extension and a **persistent** R2 secret registered once in MotherDuck (so every session — dbt, UI, ad-hoc — resolves `r2://` paths, not just the session that issued `SET s3_*`) |
-| Embeddings asset ↔ Modal | `modal.Function.from_name("atlas-esm2", "embed_batch")` + `.map()` — Modal's RPC call interface; the asset process never imports `torch`/`transformers` |
-| Embeddings / neighbors assets → MotherDuck | DuckDB connection, `CREATE OR REPLACE TABLE ... AS SELECT * FROM read_parquet(...)` for both `fact_embedding` and `fact_protein_neighbor` |
-| Streamlit UI → MotherDuck | `duckdb.connect(f"md:atlas?motherduck_token={token}")`, one connection cached via `st.cache_resource` and serialized with a `threading.Lock` (DuckDB connections aren't safe for concurrent use) |
-| Streamlit UI → browser | Streamlit Community Cloud's own frontend protocol — outside this project's control |
+| Public sources → ingest assets | Paginated HTTPS REST (UniProt), streaming `tar.gz`/`.gz`/`.zip` with `Accept-Encoding: identity` (STRING, HPA, gnomAD, Reactome, ChEMBL), or Parquet reads (Open Targets) |
+| ChEMBL 37 SQLite → Bronze | Streaming extract of `chembl_37.db` (`30.48 GB`) into temporary local storage, filtered in ~5.6 s via DuckDB `ATTACH ... (TYPE SQLITE, READ_ONLY)` hash joins to 2,597,207 human single-protein `pchembl_value` rows, then immediate temp deletion |
+| Ingest assets → Bronze Iceberg | `IcebergResource` (`PyIceberg` `RestCatalog` against Cloudflare Basin Catalog / R2 Data Catalog) writing atomic snapshots with `source_release` metadata into `bronze.*` |
+| Iceberg Bronze → MotherDuck (`bronze_sync`) | Local DuckDB `1.5.2` bridge (`iceberg_scan` with `PyIceberg` metadata lookup) copying each Bronze table into MotherDuck `bronze.<table>` |
+| Bronze → Silver/Gold (`dagster-dbt`) | `dbt-duckdb` targeting MotherDuck (`md:atlas` in `dev`, `:memory:` + zero-row Parquet stubs in `ci` via `on-run-start` passthrough views in `models/macros/bronze_views.sql`). Windows Dagster subprocesses invoke dbt via `scripts/dbt_cli.cmd` (`python -W ignore::RuntimeWarning:runpy -m dbt.cli.main`) to avoid `uv` script-trampoline failures |
+| Embeddings asset ↔ Modal | `modal.Function.from_name("atlas-esm2", "embed_batch")` + `.map()` — RPC interface keeping `torch`/`transformers` out of local environments |
+| Warehouse → Serving R2 | `export_serving_marts` writes 16 pre-sorted ZSTD Parquet files plus `manifest.json` (`total_bytes`, per-table SHA-256) via `R2Resource` (`boto3`, `region="auto"`) to `r2://atlas-serving/v2/`, dropping the 1280-dim `embedding[]` array from `v2/fact_embedding.parquet` |
+| Streamlit UI → Serving / Dev | `apps/ui/data.py:connect_serving` downloads `v2/*.parquet` to an ephemeral local cache (`download_serving_parquets`) and registers read-only views in in-process DuckDB (`memory_limit='400MB'`, `threads=2`) queried via per-call `conn.cursor()` — or switches to MotherDuck when `DATA_BACKEND=motherduck` |
 
-**Orchestration**: Dagster OSS (self-hosted), asset-based. `pipelines/atlas/definitions.py`
-loads every asset from the `ingest`, `ml`, and `llm` packages via
-`load_assets_from_package_module` and binds one shared `R2Resource`. There is no
-custom DAG-wiring beyond Dagster's automatic dependency inference from asset I/O.
+**Orchestration**: Self-hosted OSS Dagster (`pipelines/atlas/definitions.py`) binds `R2Resource` (`r2`, `r2_serving`), `IcebergResource` (`iceberg`), and `DbtCliResource` (`dbt`), wiring all `ingest`, `bronze_sync`, `@dbt_assets`, `ml`, `llm`, and `export_serving_marts` assets into one acyclic graph alongside `AssetChecks` (`pipelines/atlas/assets/checks.py`) and `upstream_release_sensor` (`pipelines/atlas/sensors.py`).
 
 ---
 
@@ -69,98 +60,88 @@ custom DAG-wiring beyond Dagster's automatic dependency inference from asset I/O
 
 | Path | Domain |
 |---|---|
-| `infra/` | OpenTofu. `main.tf`/`providers.tf`/`variables.tf` provision the `atlas-raw` R2 bucket via the AWS provider (R2's S3-compatible API needs no separate Cloudflare provider). |
-| `pipelines/atlas/assets/ingest/` | One Dagster asset per public source: `uniprot.py`, `string.py`, `hpa.py`, `opentargets.py`. Each fetches from its source's native format (REST JSON, bulk TSV.gz, Parquet) and writes Bronze Parquet via `R2Resource`. |
-| `pipelines/atlas/assets/ml/` | `embeddings.py` — the Dagster asset: reads `dim_protein.sequence`, batches through Modal, runs UMAP locally, writes `fact_embedding` (MotherDuck). `neighbors.py` — reads `fact_embedding`, computes each protein's top-20 cosine-similarity neighbors with numpy, writes `fact_protein_neighbor` (MotherDuck). `modal_esm2.py` — the Modal `App` definition (GPU image + `embed_batch`); runs only inside Modal's container, excluded from local type-checking. |
-| `pipelines/atlas/assets/llm/` | `rewrites.py` — Anthropic Batch API submission/polling for the `function_friendly` rewrites (Part 5). |
-| `pipelines/atlas/resources/r2.py` | `R2Resource` — the single boto3 S3 client wrapper every ingest/ML asset goes through to read/write Bronze Parquet (`AGENTS.md`). |
-| `pipelines/atlas/definitions.py` | Dagster code location: wires the three asset packages + `R2Resource`, loads `.env.local`. |
-| `models/staging/` | 9 views, one per Bronze source (`stg_uniprot`, `stg_string`, `stg_hpa`, `stg_ot_targets`, `stg_ot_diseases`, `stg_ot_associations`, `stg_ot_drugs`, `stg_ot_drug_molecules`, `stg_llm_rewrites`) — each reads via `{{ source('bronze', ...) }}`, declared in `_sources.yml` and backed by a passthrough view (`bronze.<name>`) created by the `on-run-start` hook in `dbt_project.yml`. `source_root` defaults to `r2://atlas-raw` in prod; CI overrides it to `models/fixtures/bronze` (empty-schema stubs) so the full DAG builds without credentials. |
-| `models/marts/` | The Gold star schema: `dim_protein`, `dim_disease`, `dim_drug`, `fact_protein_tissue`, `fact_interaction`, `fact_protein_disease`, `fact_drug_target_disease`, `fact_protein_aa_composition`. All cross-mart joins use `uniprot_accession`. |
-| `models/seeds/` | `seed_amino_acids.csv` (20-row amino-acid glossary, joined into `fact_protein_aa_composition` on `amino_acid_code` — a lookup key, distinct from the cross-database `uniprot_accession` join), `dim_protein_editorial.csv` (the 100 hand-curated narratives), `family_group_map.csv` (protein-family grouping used to color the UMAP atlas). |
-| `models/analyses/protein_story_card.sql` | The canonical story-card shape — one row per protein with `LIST(STRUCT(...))` columns for interaction partners, diseases, and drugs. Lives under `analyses/` so dbt compiles and validates it without ever materializing it as a database object; `apps/ui/data.py`'s `STORY_CARD_SQL` is a hand-port of this. |
-| `models/tests/` | 11 singular SQL assertions (grain, range, uniqueness, volume/cardinality) beyond dbt's generic `unique`/`not_null`/`relationships`/`accepted_values` tests in `_schema.yml`. |
-| `apps/ui/data.py` | Data-access layer: `connect_motherduck` factory + typed query functions (story card, search, atlas, AA composition, neighbors — all against MotherDuck). Framework-agnostic — testable against an in-memory DuckDB with fixtures. |
-| `apps/ui/app.py` | Streamlit entry point: page config, session-state-driven view dispatch, calls into `data.py`. |
-| `apps/ui/render.py` | Presentation helpers (formatting story-card sections, cross-reference links, the atlas plot). |
-| `apps/ui/tour.py` | Stateful guided-tour sequence (`st.session_state`). |
-| `apps/ui/requirements.txt` | Deploy-only dependency subset (4 packages) for Streamlit Community Cloud's builder — kept in sync with `pyproject.toml`'s version constraints for `streamlit`/`plotly`/`duckdb`/`streamlit-searchbox`. |
-| `.github/workflows/dbt-docs.yml` | Builds the dbt project against the `docs` target (file-based DuckDB + Bronze fixtures, no MotherDuck credentials) and publishes `dbt docs generate`'s static site to GitHub Pages on every push to `main`. |
+| `infra/` | OpenTofu (`main.tf`/`providers.tf`/`variables.tf`/`outputs.tf`). Provisions `atlas-raw` (AWS S3-compatible provider) plus Cloudflare-provider `atlas-bronze-iceberg` (default jurisdiction + Basin Catalog + 7-day multipart cleanup) and `atlas-serving`. |
+| `pipelines/atlas/assets/ingest/` | 1 asset per dataset: `uniprot.py`, `string.py`, `hpa.py` (`hpa_proteome_raw`, `hpa_tissue_consensus_raw`), `gnomad.py`, `reactome.py`, `chembl.py` (`chembl_targets_raw`, `chembl_bioactivity_raw`), `opentargets.py` (`ot_targets_raw`, `ot_diseases_raw`, `ot_associations_raw`, `ot_associations_datasource_raw`, `ot_drugs_raw`, `ot_drug_molecules_raw`, `ot_drug_moa_raw`, `ot_associations_history_raw`, `ot_drug_phase_history_raw`). |
+| `pipelines/atlas/assets/warehouse/` | `bronze_sync.py` (16 Iceberg → MotherDuck bridge assets), `dbt_assets.py` (`@dbt_assets` + `AtlasDbtTranslator` connecting `bronze.llm_rewrites` and `ml.*`), `serving_export.py` (`export_serving_marts`). |
+| `pipelines/atlas/assets/checks.py` | Dagster `AssetChecks`: 17 Iceberg snapshot checks plus `check_dim_protein_quality_gate` and `check_fact_protein_disease_mapping_coverage`. |
+| `pipelines/atlas/assets/ml/` | `embeddings.py` (reads `stg_uniprot`, batches through Modal ESM-2 `t33_650M`, computes local UMAP, writes `ml.fact_embedding`), `neighbors.py` (top-20 exact cosine neighbors → `ml.fact_protein_neighbor`), `modal_esm2.py` (GPU container app, excluded from local Pyright). |
+| `pipelines/atlas/assets/llm/` | `rewrites.py` (reads `stg_uniprot`, Anthropic Haiku Batch API → `bronze.llm_rewrites`). |
+| `pipelines/atlas/resources/` | `iceberg.py` (`IcebergResource` PyIceberg `RestCatalog` wrapper), `r2.py` (`R2Resource` boto3 wrapper), `http.py` (shared streaming `IterBytesIO`). |
+| `pipelines/atlas/sensors.py` | `upstream_release_sensor` monitoring UniProt `x-uniprot-release` header and Open Targets EBI FTP directory releases. |
+| `models/staging/` | 18 Silver views (`stg_*`), each reading `{{ source('bronze', ...) }}` and backed by MotherDuck tables in `dev` or zero-row Parquet fixtures in `ci`/`docs` (`on-run-start` views). |
+| `models/snapshots/` | SCD Type 2 snapshots tracking changes across historical Open Targets releases (`25.03` → `25.09` → `26.03`): `snap_drug_target_phase.sql` and `snap_disease_evidence.sql`. |
+| `models/marts/` | 13 contract-enforced (`contract: enforced: true`) Gold tables: dimensions (`dim_protein`, `dim_disease`, `dim_drug`), facts (`fact_protein_tissue`, `fact_interaction`, `fact_protein_disease`, `fact_protein_disease_evidence`, `fact_protein_aa_composition`, `fact_drug_target_disease`, `fact_bioactivity`, `fact_pathway_membership`), and pre-joined serving marts (`mart_target_prioritization`, `mart_atlas_points`). All cross-source joins use `uniprot_accession`. |
+| `models/seeds/` | `seed_amino_acids.csv` (20-row glossary), `dim_protein_editorial.csv` (100 curated narratives), `family_group_map.csv` (protein-family buckets for UMAP coloring). |
+| `models/analyses/protein_story_card.sql` | Canonical single-protein story-card query (`LIST(STRUCT(...))` nesting), compiled/validated in dbt without materialization; `apps/ui/data.py`'s `STORY_CARD_SQL` mirrors this shape. |
+| `models/tests/` & `_unit_tests.yml` | Singular real-data assertions and dbt unit tests covering grain, range, uniqueness, Tau specificity, recursive EFO lineage, and evidence joins. |
+| `apps/ui/` | `data.py` (R2 Parquet + in-process DuckDB serving adapter with `DATA_BACKEND=motherduck` dev toggle), `app.py` (Streamlit UI), `render.py` (formatting helpers), `tour.py` (90s guided tour), `requirements.txt` (8 pinned deploy packages for Streamlit Community Cloud). |
+| `scripts/` | `check.py` (unified verification gate: `ruff`, `pyright`, `pytest`, `dbt parse (ci)`, `dbt build (ci)`), `dbt_cli.cmd` (Windows dbt entrypoint for Dagster subprocesses). |
+| `.github/workflows/` | `ci.yml` (`scripts/check.py --py`, `scripts/check.py --dbt`, OpenTofu fmt/validate), `dbt-docs.yml` (GitHub Pages deploy from `docs` fixtures), `keep-app-alive.yml` (Chromium session every 10h), `repo-heartbeat.yml` (59-day empty commit guard). |
 
 ---
 
 ## 3. Core architectural decisions — used / considered / why
 
-### Bronze (R2 Parquet) as a mandatory landing zone
-- **Used**: every ingest asset lands raw, source-shaped Parquet in `r2://atlas-raw/{source}/v{version}/` before any modeling happens.
-- **Considered**: writing straight into MotherDuck from the ingest assets.
-- **Why**: Bronze is the replay/audit layer — if a dbt model needs to change, it re-reads R2 instead of re-hitting rate-limited public APIs. R2 has no egress fees, which matters because MotherDuck reads it directly via `httpfs` on every `dbt run`. One asset per source (and per Open Targets dataset — 4 separate assets, not one multi-output asset) gives independent re-run granularity, satisfying the idempotent-asset invariant (`AGENTS.md`).
+### Bronze as Apache Iceberg (R2 Data Catalog), synced to MotherDuck via local DuckDB bridge
+- **Used**: Bronze tables (`bronze.*`) are written as atomic Apache Iceberg snapshots into Cloudflare R2 Data Catalog (`atlas-bronze-iceberg`) via `IcebergResource`, then synced into MotherDuck `bronze.*` tables by `bronze_sync` using local DuckDB `1.5.2` (`iceberg_scan`).
+- **Considered**: (1) Keeping plain overwritten Parquet files in `r2://atlas-raw/`; (2) having MotherDuck attach Basin Catalog directly via `ATTACH ... TYPE ICEBERG`; (3) keeping Silver/Gold/snapshots in Iceberg instead of MotherDuck.
+- **Why**: Iceberg adds release snapshots, field-ID schema evolution, and time travel (`ot_associations_history` / `ot_drug_phase_history`) on Bronze without vendor lock-in. Live testing showed MotherDuck's server-side `ATTACH ... TYPE ICEBERG` fails against Basin Catalog (`No version was provided and no version-hint could be found`), so `bronze_sync` bridges via local DuckDB (`Option A`) into MotherDuck `bronze.*` tables rather than abandoning Iceberg on Bronze. Silver/Gold tables and `dbt snapshots` remain in MotherDuck because DuckDB Iceberg does not support `MERGE INTO` or `ALTER TABLE`.
+
+### Separating analytical warehouse (MotherDuck) from public serving (R2 Parquet + in-process DuckDB)
+- **Used**: MotherDuck runs dbt builds and snapshots; `export_serving_marts` writes 16 sorted ZSTD Parquet tables (`74.94 MB`) + `manifest.json` to `r2://atlas-serving/v2/`. Streamlit (`apps/ui/data.py`) caches them locally and queries an in-process read-only DuckDB connection (`memory_limit='400MB'`, `threads=2`, per-query `conn.cursor()`). `DATA_BACKEND=motherduck` remains available for local warehouse debugging.
+- **Considered**: Continuing v1's direct `duckdb.connect("md:atlas?...")` behind a process-wide `threading.Lock` on every public Streamlit session.
+- **Why**: Eliminates MotherDuck cold-start wake-up failures and keeps public visitor compute at **0 MotherDuck hours/month** while staying safely under Streamlit Cloud's 1 GB RAM limit. Projecting `fact_embedding` in `v2/fact_embedding.parquet` to `(uniprot_accession, umap_x, umap_y)` drops the 92 MB 1280-dim float vector from the UI download because nearest neighbors are precomputed in `fact_protein_neighbor`.
+
+### Acyclic `dagster-dbt` graph (`stg_uniprot` → ML/LLM → Gold marts)
+- **Used**: `protein_embeddings`, `protein_neighbors`, and `protein_llm_rewrites` sit downstream of `stg_uniprot` (and `AtlasDbtTranslator` routes `bronze.llm_rewrites`, `ml.fact_embedding`, and `ml.fact_protein_neighbor` back into `atlas_dbt_assets`), feeding Gold models (`dim_protein`, `mart_target_prioritization`, `mart_atlas_points`) inside one unified graph.
+- **Considered**: Keeping ML/LLM reading Gold `dim_protein` and executing dbt outside Dagster.
+- **Why**: Reading `dim_protein` created a cycle because `dim_protein` itself consumes LLM rewrites (`function_friendly`, `tagline`) and Gold marts consume `ml.fact_embedding` / `ml.fact_protein_neighbor`. Moving ML/LLM inputs upstream to `stg_uniprot` keeps the entire build reproducible in a single Dagster run.
 
 ### `uniprot_accession` as the only cross-database join key
-- **Used**: every mart joins on `uniprot_accession` (`AGENTS.md`); `amino_acid_code` in `fact_protein_aa_composition` is a separate, intentionally-distinct lookup key into the `seed_amino_acids` glossary, not a cross-database join.
-- **Considered**: gene symbol.
-- **Why**: gene symbols are many-to-many with UniProt accessions and drift across releases. Accessions are stable and recoverable from every source — including STRING, whose ENSP identifiers needed a 4-tier alias-resolution fallback (Part 5) to reach ~99.78% mapping coverage onto `uniprot_accession`, up from ~11% with a naive single-step join.
+- **Used**: Every cross-source mart joins on `uniprot_accession`; `amino_acid_code` (`seed_amino_acids`) is an intra-protein glossary lookup key only.
+- **Considered**: Gene symbol.
+- **Why**: Gene symbols are many-to-many with UniProt entries and drift across releases. Non-UniProt sources resolve deterministically in ingest/staging: STRING ENSP via 4-tier alias resolution (`~99.78%`), Open Targets `ENSG*` via `proteinIds[type=uniprot_swissprot]`, gnomAD `ENSG*` (preferring MANE Select, then canonical) and HPA `rna_tissue_consensus` `ENSG*` via `stg_uniprot.ensembl_gene_id`, and ChEMBL via `component_sequences.accession`.
 
-### MotherDuck + dbt-duckdb as the warehouse
-- **Used**: `dbt-duckdb` targets MotherDuck (`md:atlas`); staging views are 1:1 with Bronze sources, Gold marts hold the star schema; `duckdb==1.5.2` is pinned.
-- **Considered**: a heavier managed warehouse (Snowflake/BigQuery) — explicitly out of scope per `SETUP.md`.
-- **Why**: MotherDuck's free tier is sufficient for ~20k-row dimensions and sub-million-row facts, and DuckDB's local-first model means the same SQL runs identically in CI (in-memory DuckDB + fixtures) and production (MotherDuck). The `1.5.2` pin exists because MotherDuck's server-side extension caps at that DuckDB version (as of 2026-05-31); `dbt-duckdb>=1.10` would otherwise pull `1.5.3` and fail to connect — re-evaluate the pin once MotherDuck upgrades. A **persistent** R2 secret was registered directly in MotherDuck (not just dbt's session) because session-scoped `SET s3_*` left other connections (the UI, ad-hoc queries) defaulting to AWS S3's `eu-central-1` and 404ing against the R2 bucket; the secret requires `REGION 'auto'`.
+### ChEMBL 37 quantitative bioactivity ingested via local DuckDB SQLite scan (reversed v1 deferral)
+- **Used (Phase 2)**: `chembl_targets_raw` ingests `chembl_uniprot_mapping.txt` (preferring `SINGLE PROTEIN` targets); `chembl_bioactivity_raw` extracts `chembl_37.db` (`30.48 GB`) into temporary local space, filters via DuckDB hash joins (`_filter_via_duckdb`: `Homo sapiens`, `SINGLE PROTEIN`, `pchembl_value IS NOT NULL`, `cs.accession IS NOT NULL`) to **2,597,207** Bronze rows in ~5.6 s, deletes the temporary SQLite DB immediately, and aggregates in `fact_bioactivity` (`2,027,554` rows, `MEDIAN(pchembl_value)`, `assay_count`, `min_ic50_nm`).
+- **Considered**: Running the 6-way bioactivity join in Python `sqlite3` (stalled 35+ minutes on an `td` × `cs` nested-loop scan and random disk seeks), fetching REST slices for only 100 proteins, or paying external batch compute.
+- **Why**: DuckDB's vectorized hash joins over local SSD scan the 30.48 GB SQLite file in ~5.6 s at \$0 compute and capture full proteome potency across `4,717` human proteins rather than capping at 100 curated proteins.
 
-### Bronze sources declared as passthrough views, not inlined `read_parquet()` or copied tables
-- **Used**: every staging model reads `{{ source('bronze', 'x') }}`, resolved to a real view (`bronze.uniprot`, `bronze.string`, ...) that the `on-run-start` hook in `dbt_project.yml` (re)creates before every `dbt run`/`build` as `CREATE OR REPLACE VIEW bronze.<name> AS SELECT * FROM read_parquet(<path>)`.
-- **Considered**: (1) inlining `read_parquet('{{ var(...) }}/...')` directly in each staging model's `FROM` clause (the original approach); (2) materializing Bronze as real tables in the warehouse.
-- **Why**: a bare `read_parquet()` call has no name for dbt to resolve lineage against or introspect columns from, so `dbt docs`'s DAG showed staging models as roots and every source page's column list was empty. A view fixes both — it's a real relation dbt can point `source()` at and introspect via `information_schema`, exactly like it already does for models — while adding zero storage: the view holds no data, just the `read_parquet()` definition, so Bronze still lives only in R2 (see "Bronze as a mandatory landing zone" above). A table was rejected for the same reason that decision rejected writing ingest assets straight into MotherDuck: it would copy Bronze into the warehouse, creating a second copy to keep in sync. Recreating the view on every run is effectively free (no data movement), so the CI fixture stubs and the real R2 root both resolve through the identical mechanism.
+### MotherDuck + dbt-duckdb warehouse & `dbt snapshots` for quarterly OT history
+- **Used**: `dbt-duckdb` builds `md:atlas` with `duckdb==1.5.2` (pinned to MotherDuck's server extension cap) and `contract: enforced: true` on all 13 Gold tables. `snap_drug_target_phase` and `snap_disease_evidence` step sequentially across Open Targets releases (`25.03` → `25.09` → `26.03`) using `ot_associations_history` and `ot_drug_phase_history`.
+- **Considered**: Overwriting Open Targets tables cleanly with zero history or using heavier cloud warehouses.
+- **Why**: Stepping `dbt snapshots` against normalized historical Open Targets schemas (`output/known_drug/` in `25.03`/`25.09` vs `output/clinical_target/` in `26.03`) captures clinical phase transitions and evidence-score shifts while fitting inside MotherDuck's free tier.
 
-### Public dbt docs site, built from CI fixtures rather than the live warehouse
-- **Used**: `.github/workflows/dbt-docs.yml` runs `dbt build` + `dbt docs generate` against a file-based DuckDB target (`docs`) loaded from the same zero-row Bronze fixtures CI tests against, then publishes the static site to GitHub Pages. Column names, types, descriptions, and lineage are accurate; row counts are not (they read 0, not the production ~20,431).
-- **Considered**: generating against `dev` (the real MotherDuck warehouse) so the catalog page shows real row counts.
-- **Why**: the workflow's output is a public webpage — loading `MOTHERDUCK_TOKEN` into a pipeline whose entire purpose is publishing public output is an avoidable credential-exposure surface for a cosmetic benefit (accurate row counts on a docs site). The `docs` target is file-based rather than `ci`'s `:memory:` specifically so `dbt build` and `dbt docs generate` — separate CLI invocations — share the same materialized relations; against `:memory:` the catalog step would introspect an empty database and every column's type would be missing from the site.
+### Zero-credential CI and public dbt docs from Bronze fixture stubs
+- **Used**: CI (`--target ci` in-memory DuckDB) and `.github/workflows/dbt-docs.yml` (`--target docs` file-based DuckDB) build all staging views, snapshots, unit tests, and Gold marts against zero-row Parquet stubs generated by `models/fixtures/build_bronze_stubs.py`.
+- **Considered**: Connecting public CI or docs builds to MotherDuck.
+- **Why**: Exposes zero warehouse credentials while preserving full schema contract validation, unit tests, and column-level lineage in published dbt docs (`models/tests/` uses `--exclude tag:real_data` in CI only for production volume/cardinality assertions).
 
-### `protein_story_card` lives under `analyses/`, never materialized
-- **Used**: `models/analyses/protein_story_card.sql` is a dbt analysis — parsed, `ref()`-checked, and compiled on every `dbt compile`/`dbt docs generate`, but never built into the warehouse. Inspect it with `dbt show --select protein_story_card --vars '{accession: ...}'`.
-- **Considered**: keeping it under `model-paths` (its original location, `models/queries/`), materialized as a real view on every `dbt run`/`build`.
-- **Why**: nothing ever queried that view — `apps/ui/data.py`'s `STORY_CARD_SQL` is a hand-port of the same SQL, kept separate because the Streamlit app has no dbt runtime dependency (see "No API tier" below). A `model-paths` location built a single-row view (hardcoded to the default `accession` var) into the warehouse on every run for zero consumers; `analyses/` keeps the exact same value — a canonical, `ref()`-validated spec the hand-port is checked against — without the unused database object.
-
-### Embeddings precomputed once, not on demand
-- **Used**: a Dagster asset batches all `dim_protein.sequence` rows (128 at a time) through a Modal-hosted ESM-2 `t33_650M` (`facebook/esm2_t33_650M_UR50D`, fp16, A10G GPU, model baked into the image at build time), then computes UMAP locally on CPU, and writes `fact_embedding`.
-- **Considered**: computing a protein's embedding at view time if missing; running UMAP on a GPU.
-- **Why**: the serving path must stay GPU-free and sub-second — computing ~20k×1280 embeddings once per UniProt release and storing them means the UI does a warehouse lookup, never an inference call. UMAP is CPU-bound and finishes in minutes over the full matrix, so giving it its own GPU container would add image-build complexity for no speed gain. Sequences longer than 1022 residues (ESM-2's 1024-token context minus `<cls>`/`<eos>`) are truncated before tokenization, with `was_truncated` recorded per protein rather than silently dropped or silently re-extended.
-
-### Nearest-neighbor lookup: precomputed table, not a live vector-search service
-- **Used**: a second Dagster asset (`neighbors.py`) reads `fact_embedding`, computes each protein's exact top-20 cosine-similarity neighbors with one numpy matmul, and writes the result as `fact_protein_neighbor` (`uniprot_accession`, `neighbor_accession`, `similarity`, `rank`). The UI does a plain indexed SQL lookup (`WHERE uniprot_accession = ? ORDER BY rank`) — no separate service in the request path.
-- **Considered (used Part 4–8, reversed in Part 9)**: Qdrant Cloud as a dedicated ANN vector index — a single `proteins` collection (cosine distance, 1280-dim), deleted and recreated on every embeddings run, queried live from `apps/ui/data.py` on every "show neighbors" click.
-- **Why reversed**: Qdrant Cloud's free tier auto-pauses the cluster after a period of inactivity, and a query against a paused cluster surfaces as a live user-facing outage ("Sequence-similarity search is temporarily unavailable") — an operational dependency with no corresponding benefit at this scale. Qdrant's ANN index exists to make approximate search fast over millions-to-billions of vectors; at ~20,431 proteins, exact brute-force cosine similarity is both fast enough to compute once offline (a few seconds of numpy, negligible next to UMAP's existing 5–10 minute CPU step) and strictly more accurate than an approximate index. Precomputing removes Qdrant as a runtime dependency entirely — the neighbor list is just another warehouse table, sharing MotherDuck's uptime characteristics with everything else the UI reads, rather than a second service that can independently fail.
-
-### No API tier between Streamlit and the data stores
-- **Used**: `apps/ui/data.py` calls MotherDuck directly from the Streamlit process.
-- **Considered**: the originally-planned Part 6 architecture — a FastAPI service on Modal sitting between Streamlit and the data stores.
-- **Why**: nothing besides this Streamlit app would ever consume such an API. A separate tier adds a deployment unit, a network hop, and a second place for story-card logic to drift from `models/analyses/protein_story_card.sql`. If a second consumer (a public API, a mobile client) appears, that's the trigger to revisit — until then it's pure speculative generality. The corollary cost: `apps/ui/requirements.txt` is a hand-maintained 4-package subset of `pyproject.toml`, because Streamlit Cloud's free-tier build can't reasonably install the full project (`dagster`, `modal`, `umap-learn`, `dbt-duckdb`, ...) for a UI that imports none of it.
-
-### Ligand → receptor → drug navigation (no synthesized drug lists)
-- **Used**: `fact_drug_target_disease` attaches a drug only to its molecular target. A ligand like insulin (`P01308`) shows zero drugs on its own card; its receptor INSR (`P06213`) is a clickable interaction partner whose card lists the insulin analogs.
-- **Considered**: deriving a ligand's drug list from its STRING interaction partners, or from proteins sharing a disease association.
-- **Why** (verified against live data): insulin's top STRING partners include both INSR (correct — 25 drugs) and IGF1R (20 oncology-antibody drugs, biologically wrong for insulin) at similar `combined_score`, with no field to disambiguate; a shared-disease join instead pulls in the entire disease pharmacopeia. Neither derivation is reliable without a new ligand–receptor data source (parked for v2, no unplanned dependency added). Rather than invent a link (`AGENTS.md`), the UI relies on the real interaction edge to let the user navigate to the correct card themselves.
-
-### Two-tier editorial content, one UI
-- **Used**: `dim_protein.is_curated` is `TRUE` for exactly 100 proteins (`models/seeds/dim_protein_editorial.csv`, hand-written `tagline`/`function_friendly`); the remaining ~20,331 get Claude Haiku batch rewrites of `function_raw` into the same fields, rendered by the identical card layout. Proteins with no UniProt function text (3,258) get a literal "No information available."
-- **Considered**: a visually distinct treatment (badges, separate layout) for curated vs. generated content.
-- **Why**: the editorial effort lives in the *data* layer (the curation list + a rewrite prompt that's explicitly forbidden from inventing claims beyond `function_raw`, per `AGENTS.md`), not a UI fork — the reader shouldn't be able to tell which tier a given card came from.
-
-### ChEMBL deferred to v2
-- **Used (v1)**: Open Targets' aggregated drug-target-disease dataset covers `fact_drug_target_disease`.
-- **Considered**: ingesting ChEMBL directly for quantitative bioactivity (IC50/Ki).
-- **Why**: ChEMBL is a much larger static dump requiring its own `CHEMBL_ID` → `uniprot_accession` join logic, and Open Targets already supplies enough for the story card's drug section. ChEMBL's quantitative affinity data is the highest-ranked v1→v2 extension (kinase × inhibitor heatmap) precisely *because* it's additive, not a v1 blocker.
+### Remaining v1 architectural invariants preserved in v2 Phases 1–2
+- **Precomputed ESM-2 embeddings & top-20 neighbors**: `modal_esm2.py` (`facebook/esm2_t33_650M_UR50D`, fp16, A10G GPU, 1022-residue context cap) + CPU UMAP + exact brute-force numpy cosine top-20 (`fact_protein_neighbor`) — zero live ML inference or vector DB dependencies in UI reads.
+- **No API tier between Streamlit and data stores**: `apps/ui/data.py` reads directly from local R2 Parquet views (or MotherDuck dev toggle), keeping `models/analyses/protein_story_card.sql` as the canonical SQL specification and `apps/ui/requirements.txt` as an 8-package deploy subset.
+- **Ligand → receptor → drug navigation**: Drugs attach strictly to molecular targets (`fact_drug_target_disease`), never synthesized across undirected STRING PPI edges.
+- **Two-tier editorial content, one UI**: `dim_protein.is_curated` distinguishes the 100 hand-written narratives (`dim_protein_editorial.csv`) from Claude Haiku batch rewrites (`bronze.llm_rewrites`), rendered identically.
 
 ---
 
 ## 4. Technical constraints and boundaries
 
-- **Dataset ceiling**: the UniProt ingest query is hard-filtered to `reviewed:true AND organism_id:9606` — **20,431 proteins**. Every downstream table is bounded by this set; nothing in the pipeline expands beyond reviewed human proteins.
-- **Fact-table volumes after business-logic filtering**: `fact_interaction` = 226,539 rows (`combined_score >= 700`, paralog/duplicate-deduped from 472,588 raw STRING edges); `fact_protein_disease` = 697,330 rows (Open Targets `overall_score >= 0.1`, down from ~4.3M raw — ~3.65M low-signal associations dropped); `approved_drugs` capped at the top 5 by clinical phase per protein in the story card (346 proteins have more; DRD2 has 97).
-- **MotherDuck**: free-tier, memory-bound — aggregations are pushed into dbt models rather than computed ad hoc by the UI. `duckdb==1.5.2` is a hard pin tied to MotherDuck's server-extension version.
-- **DuckDB connection model**: not thread-safe. The Streamlit app holds one cached connection behind a process-wide `threading.Lock`; this is fine at the request volumes a single-instance Community Cloud app sees, but would need a connection pool (or per-session connections) under real concurrency.
-- **Modal**: A10G GPU, `max_containers=5`, `timeout=3600`s, batches of 128 sequences in fp16 — roughly 160 calls / 32 serial rounds for the full 20,431-protein set. Total spend budget for Part 4 was <$10; re-embedding only happens on a new UniProt release or model-version bump, not on a schedule.
-- **ESM-2 context window**: 1022-residue cap (1024-token context minus `<cls>`/`<eos>`); 2,302 of 20,431 proteins are truncated. `was_truncated` is stored but does not exclude a protein from embedding or display.
-- **`fact_protein_neighbor`**: 20,431 proteins × 20 neighbors ≈ 409k rows. Recreated wholesale by the `protein_neighbors` asset on each run (same `CREATE OR REPLACE TABLE` pattern as `fact_embedding`) — no incremental path, so a partial re-embed still requires a full neighbor recompute.
-- **Streamlit Community Cloud**: single instance, no horizontal scaling, no auth. Sleeps after ~7 days with no browser sessions — plain HTTP pings do not count; Streamlit tracks WebSocket connections. Mitigated by `.github/workflows/keep-app-alive.yml`, which loads the full app URL in headless Chromium (Playwright) every 10 hours, establishing the WebSocket session that resets the sleep timer. A separate workflow (`.github/workflows/repo-heartbeat.yml`) runs daily, checks days elapsed since the last commit via `git log`, and pushes one empty commit only when that count reaches 59 — preventing GitHub from disabling scheduled workflows after 60 days of no push activity, without hardcoded dates. `apps/ui/requirements.txt` must be manually kept in sync with `pyproject.toml`'s version constraints for the 4 packages it lists.
-- **CI gate**: `ruff`, `pyright --strict`, and `pytest` (100 tests across `pipelines/atlas`, `apps/ui`, and dbt) must all pass before merge. Every Dagster asset and dbt model is idempotent — safe to rerun without manual cleanup (`AGENTS.md`).
+- **Dataset ceiling**: UniProt ingest is filtered to `reviewed:true AND organism_id:9606` (**20,429** live rows in `dim_protein` as of `2026_01` after `20,431` in initial v1 load; **20,428** rows in `mart_atlas_points` joined to `ml.fact_embedding`). Downstream joins remain bounded by reviewed human UniProt accessions.
+- **Verified Phase 2 volumes**:
+  - `dim_protein`: `20,429` (`chembl_target_id`: `6,244`, `loeuf_score`/`pli_score`: `17,608`, `tissue_specificity_tau`: `18,970`, `top_tissue`: `19,247` non-null)
+  - `dim_disease`: `47,030` (`47,030` non-null `therapeutic_area` and `ontology_depth`)
+  - `dim_drug`: `4,704`
+  - `fact_protein_tissue`: `981,037` rows (`ntpm`, `tissue_rank`)
+  - `fact_interaction`: `226,495` rows (`combined_score >= 700`, unordered canonical pairs)
+  - `fact_protein_disease`: `697,330` rows (`overall_score >= 0.1`); `fact_protein_disease_evidence`: `4,346,458` rows (`1,799,500` non-null `genetic_score`)
+  - `fact_drug_target_disease`: `119,762` rows (`119,762` non-null `mechanism_of_action` and `action_type`)
+  - `fact_bioactivity`: `2,027,554` rows across `4,717` proteins (from `2,597,207` Bronze ChEMBL 37 rows)
+  - `fact_pathway_membership`: `136,563` rows across `11,376` proteins (`144,589` Bronze Reactome rows)
+  - `mart_target_prioritization`: `697,330` rows with uncapped KPIs (`DRD2` / `P14416` shows `total_drugs_phase3plus = 97`, `total_diseases = 202`)
+  - `snapshots.snap_drug_target_phase` (`25.03`: `10,599` / `1,733` closed; `26.03`: `4,514` open) and `snapshots.snap_disease_evidence` (`25.03`: `445,475` closed; `25.09`: `394,897` / `394,885` closed; `26.03`: `697,352` open)
+- **Storage footprint (< 3 GB budget ceiling)**: MotherDuck `atlas` = **676.7 MiB**; Cloudflare R2 total = **0.2501 GB** (`atlas-raw`: `50.65 MB`, `atlas-bronze-iceberg`: `130.54 MB`, `atlas-serving`: `74.94 MB`). Combined storage stays ~0.91 GB.
+- **DuckDB pin & serving cap**: `duckdb==1.5.2` is pinned to MotherDuck's server extension cap. Streamlit serving sets `memory_limit='400MB'`, `threads=2`, and uses per-call `conn.cursor()` for concurrency without a global lock.
+- **Modal & ESM-2 window**: A10G GPU (`max_containers=5`, `timeout=3600`s, batches of 128 in fp16), 1022-residue truncation tracked via `was_truncated`.
+- **Streamlit Community Cloud**: Keep-alive relies on `.github/workflows/keep-app-alive.yml` (Playwright WebSocket open every 10h) and `.github/workflows/repo-heartbeat.yml` (59-day guard). `apps/ui/requirements.txt` must stay version-synced with `pyproject.toml` / `uv.lock` (checked automatically by `apps/ui/tests/test_requirements_sync.py`).
+- **Verification gate**: `uv run python scripts/check.py` (`ruff check`, `ruff format --check`, `pyright --strict`, `118` pytest tests, `dbt parse (ci)`, `dbt build (ci)` `203` checks) must pass cleanly before merge.

@@ -20,3 +20,27 @@ variable "bucket_name" {
   description = "Name of the raw-data bucket."
   default     = "atlas-raw"
 }
+
+variable "cloudflare_api_token" {
+  type        = string
+  description = "Cloudflare API token with Workers R2 Storage Write and Workers R2 Data Catalog Write permissions."
+  sensitive   = true
+}
+
+variable "bronze_iceberg_bucket_name" {
+  type        = string
+  description = "Name of the v2 Bronze Apache Iceberg bucket."
+  default     = "atlas-bronze-iceberg"
+}
+
+variable "serving_bucket_name" {
+  type        = string
+  description = "Name of the v2 Gold Parquet serving bucket."
+  default     = "atlas-serving"
+}
+
+variable "r2_location" {
+  type        = string
+  description = "Best-effort R2 location hint for v2 buckets."
+  default     = "weur"
+}

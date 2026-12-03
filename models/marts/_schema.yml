@@ -3,102 +3,191 @@ version: 2
 models:
   - name: dim_protein
     description: "One row per reviewed human protein. Anchor table; every fact table joins here."
+    config:
+      contract:
+        enforced: true
     columns:
       - name: uniprot_accession
+        data_type: varchar
         description: "{{ doc('uniprot_accession') }} Primary key."
         tests:
           - unique
           - not_null
       - name: gene_symbol
-        description: "HGNC gene symbol, from UniProt. Display-only — never a join key (CLAUDE.md rule 1)."
+        data_type: varchar
+        description: "HGNC gene symbol, from UniProt. Display-only — never a join key."
       - name: protein_name
+        data_type: varchar
         tests:
           - not_null
       - name: sequence_length
-        description: "Amino acid count. Equals `length(sequence)` by construction; enforced by `assert_dim_protein_sequence_length_consistent`."
+        data_type: bigint
+        description: "Amino acid count. Equals `length(sequence)` by construction."
       - name: sequence
+        data_type: varchar
         tests:
           - not_null
       - name: pfam_id
-        description: "Primary Pfam protein-family ID (e.g. `PF00049`), from UniProt's first cross-reference. NULL where UniProt has none."
+        data_type: varchar
+        description: "Primary Pfam protein-family ID."
       - name: function_raw
-        description: "UniProt FUNCTION text, or 'No information available' if UniProt had none. Source text for the LLM rewrite; not shown to the reader directly (CLAUDE.md two-tier editorial pattern)."
+        data_type: varchar
+        description: "UniProt FUNCTION text, or 'No information available' if UniProt had none."
       - name: function_friendly
-        description: "Plain-English rewrite of function_raw — editorial > LLM > raw > 'No information available', via COALESCE. Never NULL by construction; pinned here so a future COALESCE edit can't silently reintroduce nulls into the UI."
+        data_type: varchar
+        description: "Plain-English rewrite of function_raw."
         tests:
           - not_null
       - name: tagline
-        description: "One-sentence memorable description — editorial > LLM > 'No information available', via COALESCE. Never NULL by construction; pinned here so a future COALESCE edit can't silently reintroduce nulls into the UI."
+        data_type: varchar
+        description: "One-sentence memorable description."
         tests:
           - not_null
       - name: is_curated
+        data_type: boolean
         description: "TRUE for the 100 hand-authored proteins in the editorial seed."
       - name: ensembl_gene_id
-        description: "Ensembl gene ID from UniProt's own cross-reference; a display field only. Not the Open Targets join path — see `stg_uniprot.ensembl_gene_id` for why the two sources' Ensembl IDs are never cross-validated."
+        data_type: varchar
+        description: "Ensembl gene ID from UniProt's cross-reference (display field)."
       - name: string_protein_id
-        description: "STRING protein ID from UniProt's own cross-reference; a display field only. `fact_interaction` does not use it — see `stg_uniprot.string_protein_id`."
+        data_type: varchar
+        description: "STRING protein ID from UniProt's cross-reference (display field)."
       - name: chembl_target_id
-        description: "Reserved for the v2 ChEMBL bioactivity integration (see ROADMAP.md). Always NULL in v1 — never invented (CLAUDE.md rule 5)."
+        data_type: varchar
+        description: "Canonical ChEMBL target ID mapped from ChEMBL's UniProt mapping."
+      - name: loeuf_score
+        data_type: double
+        description: "gnomAD v4.1 LOEUF loss-of-function intolerance upper bound."
+      - name: pli_score
+        data_type: double
+        description: "gnomAD v4.1 probability of loss-of-function intolerance."
+      - name: mis_z_score
+        data_type: double
+        description: "gnomAD v4.1 missense constraint Z-score."
+      - name: is_druggable_sm
+        data_type: boolean
+        description: "Open Targets small-molecule tractability flag."
+        tests:
+          - not_null
+      - name: is_druggable_ab
+        data_type: boolean
+        description: "Open Targets antibody tractability flag."
+        tests:
+          - not_null
+      - name: has_safety_liability
+        data_type: boolean
+        description: "TRUE when Open Targets lists one or more safety liabilities."
+        tests:
+          - not_null
+      - name: tissue_specificity_tau
+        data_type: double
+        description: "Yanai Tau tissue-specificity index in [0, 1] across HPA consensus organs."
+      - name: top_tissue
+        data_type: varchar
+        description: "Organ with highest nTPM expression in HPA consensus data."
+      - name: tissue_specificity
+        data_type: varchar
+        description: "HPA tissue-specificity summary category."
+      - name: tissue_distribution
+        data_type: varchar
+        description: "HPA tissue-distribution summary category."
       - name: protein_class
-        description: "Raw comma-separated HPA classification string, passed through from `stg_hpa` for display as tag chips. NULL for proteins HPA has no row for."
+        data_type: varchar
+        description: "Raw comma-separated HPA classification string."
       - name: subcellular_location
-        description: "Comma-separated subcellular compartments from HPA (e.g. \"Vesicles, Golgi apparatus\"). NULL for proteins HPA has no row for."
+        data_type: varchar
+        description: "Comma-separated subcellular compartments from HPA."
       - name: family_group
-        description: "Coarse family bucket for the atlas map color dimension (e.g. 'Enzymes', 'Receptors'), derived from `protein_class` via the `family_group_map` seed, taking the lowest-priority (most specific) match. 'Unclassified' when no token maps or HPA has no row. Enforced non-null with >= 9 distinct buckets by `assert_dim_protein_family_group_valid`."
+        data_type: varchar
+        description: "Coarse family bucket for the atlas map color dimension."
       - name: updated_at
-        description: "Timestamp this row was built by dbt (`CURRENT_TIMESTAMP` at model run time) — a build marker, not a source-data freshness signal."
+        data_type: timestamp with time zone
+        description: "Timestamp this row was built by dbt."
 
   - name: dim_disease
     description: "One row per EFO disease term from Open Targets."
+    config:
+      contract:
+        enforced: true
     columns:
       - name: efo_id
+        data_type: varchar
         description: "{{ doc('efo_id') }} Primary key."
         tests:
           - unique
           - not_null
       - name: disease_name
+        data_type: varchar
         tests:
           - not_null
       - name: therapeutic_area
-        description: "Reserved for a future release — derivable from Open Targets' `parents` EFO hierarchy via a recursive self-join, not yet implemented. Always NULL in v1 — never invented (CLAUDE.md rule 5)."
+        data_type: varchar
+        description: "Top-level therapeutic area resolved by recursive CTE over EFO parents."
+      - name: ontology_depth
+        data_type: integer
+        description: "Shortest path depth from a therapeutic-area root term."
 
   - name: dim_drug
     description: "One row per ChEMBL drug that appears in clinical_target associations."
+    config:
+      contract:
+        enforced: true
     columns:
       - name: chembl_id
+        data_type: varchar
         description: "{{ doc('chembl_id') }} Primary key."
         tests:
           - unique
           - not_null
       - name: drug_name
-        description: "Display name from `stg_ot_drug_molecules`. NULL if Open Targets has no preferred name for the molecule."
+        data_type: varchar
+        description: "Display name from `stg_ot_drug_molecules`."
       - name: max_phase
-        description: "Highest clinical trial phase reached across all of this drug's target relationships, mapped from the raw OT category to 0-4 (4 = approved). Combined-phase trials (e.g. `PHASE_2_3`) floor to the lower, definitively-completed phase. NULL where the raw category was `UNKNOWN` — never guessed (CLAUDE.md rule 5). Range enforced by `assert_dim_drug_max_phase_range`."
+        data_type: smallint
+        description: "Highest clinical trial phase reached (0-4)."
       - name: modality
-        description: "Drug type/modality from `stg_ot_drug_molecules` (e.g. 'Small molecule', 'Antibody'). NULL if Open Targets has no molecule record for the drug."
+        data_type: varchar
+        description: "Drug type/modality from `stg_ot_drug_molecules`."
 
   - name: fact_protein_tissue
-    description: "HPA tissue expression summary, one row per protein."
+    description: "Quantitative HPA RNA consensus expression per (protein, organ)."
+    config:
+      contract:
+        enforced: true
     columns:
       - name: uniprot_accession
+        data_type: varchar
         description: "{{ doc('uniprot_accession') }}"
         tests:
-          - unique
           - not_null
           - relationships:
               arguments:
                 to: ref('dim_protein')
                 field: uniprot_accession
-      - name: tissue
-        description: "HPA tissue-specificity category (e.g. \"Tissue enhanced (pancreas)\") — the story card's \"Made in\" slot."
-      - name: expression_level
-        description: "HPA tissue-distribution / breadth category (e.g. \"Detected in single\")."
+      - name: tissue_name
+        data_type: varchar
+        description: "HPA consensus organ/tissue name."
+        tests:
+          - not_null
+      - name: ntpm
+        data_type: double
+        description: "Normalized Transcripts Per Million expression."
+        tests:
+          - not_null
+      - name: tissue_rank
+        data_type: integer
+        description: "Within-protein expression rank (1 = highest nTPM)."
+        tests:
+          - not_null
 
   - name: fact_interaction
     description: "STRING-DB high-confidence interactions, limited to Swiss-Prot human proteins."
+    config:
+      contract:
+        enforced: true
     columns:
       - name: uniprot_a
-        description: "{{ doc('uniprot_accession') }} Canonical `LEAST()` of the pair — always < `uniprot_b`."
+        data_type: varchar
         tests:
           - not_null
           - relationships:
@@ -106,7 +195,7 @@ models:
                 to: ref('dim_protein')
                 field: uniprot_accession
       - name: uniprot_b
-        description: "{{ doc('uniprot_accession') }} Canonical `GREATEST()` of the pair — always > `uniprot_a`."
+        data_type: varchar
         tests:
           - not_null
           - relationships:
@@ -114,25 +203,18 @@ models:
                 to: ref('dim_protein')
                 field: uniprot_accession
       - name: combined_score
-        description: "STRING-DB confidence, 0-1000 (already >= 700 from `stg_string`); `MAX()` across any symmetric/paralog duplicates collapsed into this canonical pair. Range enforced by `assert_fact_interaction_combined_score_range`."
+        data_type: integer
         tests:
           - not_null
 
   - name: fact_protein_disease
-    description: >
-      Open Targets gene-disease association scores for human proteins, one row
-      per (protein, disease). overall_score is a weight-of-evidence measure in
-      [0.1, 1] — NOT a probability. The raw OT score starts at ~0 and is heavily
-      right-skewed (median ~0.02); rows below 0.1 are dropped at the mart layer
-      because that trace tail is unrankable noise (e.g. a single text-mining
-      co-mention), which would otherwise inflate the table to 4.3M rows and let a
-      naive COUNT read EGFR as "~2,600 diseases". The 0.1 floor keeps ~16% of
-      rows yet only 5% of proteins lose all links; the UI shows the top few per
-      protein by score. See the model header and
-      assert_fact_protein_disease_overall_score_range for the enforced contract.
+    description: "Open Targets gene-disease association scores floored at 0.1."
+    config:
+      contract:
+        enforced: true
     columns:
       - name: uniprot_accession
-        description: "{{ doc('uniprot_accession') }}"
+        data_type: varchar
         tests:
           - not_null
           - relationships:
@@ -140,7 +222,7 @@ models:
                 to: ref('dim_protein')
                 field: uniprot_accession
       - name: efo_id
-        description: "{{ doc('efo_id') }}"
+        data_type: varchar
         tests:
           - not_null
           - relationships:
@@ -148,56 +230,18 @@ models:
                 to: ref('dim_disease')
                 field: efo_id
       - name: overall_score
-        description: "`MAX(overall_score)` across any paralog duplicates for this (protein, disease) pair, floored at 0.1 (see model description). Range [0.1, 1] enforced by `assert_fact_protein_disease_overall_score_range`."
+        data_type: decimal(10, 6)
         tests:
           - not_null
 
-  - name: fact_protein_aa_composition
-    description: >
-      Amino-acid composition in long format: one row per (protein, amino acid)
-      for the 20 standard amino acids, with residue count and pct_of_sequence.
-      Derived from dim_protein.sequence; joins the seed_amino_acids lookup on
-      amino_acid_code. Percentages sum to ~100% per protein (just under for the
-      few proteins carrying non-standard residues like selenocysteine).
+  - name: fact_protein_disease_evidence
+    description: "Channel-decomposed gene-disease evidence scores per (protein, disease)."
+    config:
+      contract:
+        enforced: true
     columns:
       - name: uniprot_accession
-        description: "{{ doc('uniprot_accession') }}"
-        tests:
-          - not_null
-          - relationships:
-              arguments:
-                to: ref('dim_protein')
-                field: uniprot_accession
-      - name: amino_acid_code
-        description: "Single-letter IUPAC code for one of the 20 standard amino acids (e.g. 'A'). Foreign key to `seed_amino_acids`."
-        tests:
-          - not_null
-          - relationships:
-              arguments:
-                to: ref('seed_amino_acids')
-                field: amino_acid_code
-      - name: count
-        description: "Number of residues of this amino acid type in the protein's sequence."
-        tests:
-          - not_null
-      - name: pct_of_sequence
-        description: "`count / sequence_length * 100`, rounded to 2 decimal places. The 20 rows per protein sum to ~100%, just under for the few proteins carrying non-standard residues (e.g. selenocysteine) that aren't counted in any of the 20 buckets."
-        tests:
-          - not_null
-
-  - name: fact_drug_target_disease
-    description: "Drug-target-disease triples from Open Targets clinical_target."
-    columns:
-      - name: chembl_id
-        description: "{{ doc('chembl_id') }}"
-        tests:
-          - not_null
-          - relationships:
-              arguments:
-                to: ref('dim_drug')
-                field: chembl_id
-      - name: uniprot_accession
-        description: "{{ doc('uniprot_accession') }}"
+        data_type: varchar
         tests:
           - not_null
           - relationships:
@@ -205,11 +249,270 @@ models:
                 to: ref('dim_protein')
                 field: uniprot_accession
       - name: efo_id
-        description: "EFO/MONDO/... disease ID extracted from the diseases STRUCT list. NULL where the source struct's diseaseId is absent — not invented (CLAUDE.md rule 5)."
+        data_type: varchar
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_disease')
+                field: efo_id
+      - name: genetic_score
+        data_type: decimal(10, 6)
+      - name: somatic_score
+        data_type: decimal(10, 6)
+      - name: known_drug_score
+        data_type: decimal(10, 6)
+      - name: literature_score
+        data_type: decimal(10, 6)
+      - name: rna_score
+        data_type: decimal(10, 6)
+
+  - name: fact_protein_aa_composition
+    description: "Amino-acid composition in long format per (protein, amino acid)."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: uniprot_accession
+        data_type: varchar
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_protein')
+                field: uniprot_accession
+      - name: amino_acid_code
+        data_type: varchar
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('seed_amino_acids')
+                field: amino_acid_code
+      - name: count
+        data_type: bigint
+        tests:
+          - not_null
+      - name: pct_of_sequence
+        data_type: double
+        tests:
+          - not_null
+
+  - name: fact_drug_target_disease
+    description: "Drug-target-disease triples from Open Targets clinical_target and MoA."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: chembl_id
+        data_type: varchar
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_drug')
+                field: chembl_id
+      - name: uniprot_accession
+        data_type: varchar
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_protein')
+                field: uniprot_accession
+      - name: efo_id
+        data_type: varchar
         tests:
           - relationships:
               arguments:
                 to: ref('dim_disease')
                 field: efo_id
       - name: mechanism_of_action
-        description: "Reserved for the v2 `drug_mechanism_of_action` Open Targets dataset (not present in `clinical_target`, the only OT drug dataset ingested in v1). Always NULL in v1 — never invented (CLAUDE.md rule 5)."
+        data_type: varchar
+      - name: action_type
+        data_type: varchar
+
+  - name: fact_bioactivity
+    description: "ChEMBL human single-protein potency summary per (drug, protein, endpoint)."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: chembl_id
+        data_type: varchar
+        tests:
+          - not_null
+      - name: uniprot_accession
+        data_type: varchar
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_protein')
+                field: uniprot_accession
+      - name: standard_type
+        data_type: varchar
+        tests:
+          - not_null
+      - name: median_pchembl
+        data_type: double
+        tests:
+          - not_null
+      - name: assay_count
+        data_type: integer
+        tests:
+          - not_null
+      - name: min_ic50_nm
+        data_type: double
+
+  - name: fact_pathway_membership
+    description: "Reactome human pathway memberships per protein."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: uniprot_accession
+        data_type: varchar
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_protein')
+                field: uniprot_accession
+      - name: reactome_id
+        data_type: varchar
+        tests:
+          - not_null
+      - name: pathway_name
+        data_type: varchar
+        tests:
+          - not_null
+      - name: evidence_code
+        data_type: varchar
+
+  - name: mart_target_prioritization
+    description: "Pre-joined Target Discovery serving mart with uncapped KPIs and evidence channels."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: uniprot_accession
+        data_type: varchar
+        tests:
+          - not_null
+      - name: gene_symbol
+        data_type: varchar
+      - name: protein_name
+        data_type: varchar
+      - name: family_group
+        data_type: varchar
+      - name: efo_id
+        data_type: varchar
+        tests:
+          - not_null
+      - name: disease_name
+        data_type: varchar
+      - name: therapeutic_area
+        data_type: varchar
+      - name: overall_score
+        data_type: decimal(10, 6)
+        tests:
+          - not_null
+      - name: genetic_score
+        data_type: decimal(10, 6)
+      - name: somatic_score
+        data_type: decimal(10, 6)
+      - name: known_drug_score
+        data_type: decimal(10, 6)
+      - name: literature_score
+        data_type: decimal(10, 6)
+      - name: rna_score
+        data_type: decimal(10, 6)
+      - name: chembl_target_id
+        data_type: varchar
+      - name: loeuf_score
+        data_type: double
+      - name: pli_score
+        data_type: double
+      - name: tissue_specificity_tau
+        data_type: double
+      - name: top_tissue
+        data_type: varchar
+      - name: is_druggable_sm
+        data_type: boolean
+      - name: is_druggable_ab
+        data_type: boolean
+      - name: has_safety_liability
+        data_type: boolean
+      - name: total_partners
+        data_type: integer
+        tests:
+          - not_null
+      - name: total_diseases
+        data_type: integer
+        tests:
+          - not_null
+      - name: total_drugs_phase3plus
+        data_type: integer
+        tests:
+          - not_null
+      - name: max_drug_phase
+        data_type: smallint
+      - name: nearest_drugged_neighbor_sim
+        data_type: double
+
+  - name: mart_atlas_points
+    description: "Pre-joined Proteome Atlas UMAP serving mart with Color-By attributes."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: uniprot_accession
+        data_type: varchar
+        tests:
+          - unique
+          - not_null
+      - name: gene_symbol
+        data_type: varchar
+      - name: protein_name
+        data_type: varchar
+      - name: family_group
+        data_type: varchar
+      - name: umap_x
+        data_type: double
+        tests:
+          - not_null
+      - name: umap_y
+        data_type: double
+        tests:
+          - not_null
+      - name: loeuf_score
+        data_type: double
+      - name: pli_score
+        data_type: double
+      - name: tissue_specificity_tau
+        data_type: double
+      - name: top_tissue
+        data_type: varchar
+      - name: is_druggable_sm
+        data_type: boolean
+      - name: is_druggable_ab
+        data_type: boolean
+      - name: has_safety_liability
+        data_type: boolean
+      - name: total_partners
+        data_type: integer
+        tests:
+          - not_null
+      - name: total_diseases
+        data_type: integer
+        tests:
+          - not_null
+      - name: total_drugs_phase3plus
+        data_type: integer
+        tests:
+          - not_null
+      - name: max_drug_phase
+        data_type: smallint
+      - name: top_pathway_name
+        data_type: varchar

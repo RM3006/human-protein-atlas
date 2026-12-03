@@ -18,7 +18,7 @@ import modal
 import numpy as np
 import polars as pl
 import umap  # pyright: ignore[reportMissingTypeStubs]
-from dagster import AssetExecutionContext, MaterializeResult, MetadataValue, asset
+from dagster import AssetExecutionContext, AssetKey, MaterializeResult, MetadataValue, asset
 from numpy.typing import NDArray
 
 from atlas.logging import logger
@@ -60,26 +60,27 @@ def build_embedding_df(
     )
 
 
-@asset(group_name="ml", compute_kind="modal")
+@asset(deps=[AssetKey("stg_uniprot")], group_name="ml", compute_kind="modal")
 def protein_embeddings(context: AssetExecutionContext) -> MaterializeResult[Any]:
-    """ESM-2 embeddings and UMAP 2D coords for all dim_protein rows.
+    """ESM-2 embeddings and UMAP 2D coords for all stg_uniprot rows.
 
     Produces: fact_embedding in MotherDuck atlas.main.
-    Depends on: dim_protein (MotherDuck), embed_batch Modal GPU function.
+    Depends on: stg_uniprot (MotherDuck), embed_batch Modal GPU function.
     Lands at: MotherDuck atlas.main.fact_embedding.
     """
     token = os.environ["MOTHERDUCK_TOKEN"]
     conn = duckdb.connect(f"md:atlas?motherduck_token={token}")
 
+    # 1. Read canonical sequences from stg_uniprot to avoid any cycle with dim_protein.
     rows = conn.execute(
         "SELECT uniprot_accession, sequence "
-        "FROM dim_protein WHERE sequence IS NOT NULL ORDER BY uniprot_accession"
+        "FROM stg_uniprot WHERE sequence IS NOT NULL ORDER BY uniprot_accession"
     ).fetchall()
 
     accessions: list[str] = [r[0] for r in rows]
     sequences: list[str] = [r[1] for r in rows]
 
-    context.log.info("Read %d sequences from dim_protein", len(accessions))
+    context.log.info("Read %d sequences from stg_uniprot", len(accessions))
 
     # --- Modal batch inference ---
     # Look up the deployed function by name so we get the hydrated remote handle,

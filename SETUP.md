@@ -2,12 +2,15 @@
 
 Prerequisites, accounts, and environment variables required to run the Protein Atlas pipelines and warehouse locally. Most services fit inside free tiers; one-time batch runs (Anthropic Haiku rewrites and Modal ESM-2 GPU embeddings) are the only paid usage (covered by Modal free credits and an Anthropic spend cap).
 
-Copy `.env.example` to a gitignored `.env.local` with the following seven values:
+Copy `.env.example` to a gitignored `.env.local` with the following values:
 
 ```
 CLOUDFLARE_ACCOUNT_ID=...
 CLOUDFLARE_R2_ACCESS_KEY_ID=...
 CLOUDFLARE_R2_SECRET_ACCESS_KEY=...
+CLOUDFLARE_API_TOKEN=...
+CLOUDFLARE_ICEBERG_CATALOG_URI=...
+CLOUDFLARE_ICEBERG_WAREHOUSE=...
 MOTHERDUCK_TOKEN=...
 MODAL_TOKEN_ID=...
 MODAL_TOKEN_SECRET=...
@@ -29,18 +32,17 @@ ANTHROPIC_API_KEY=...
 
 ## Phase C — Storage and warehouse
 
-### C1. Cloudflare R2 — raw data + Parquet object storage
-- **Why**: holds every Bronze-layer Parquet file from UniProt, STRING, HPA, and Open Targets. Zero egress fees, which matters because Modal reads these files during inference.
-- **Used in**: Parts 1, 2, 3, 4 (every ingest writes here; dbt reads from here; Modal reads from here).
-- **Cost**: free up to 10 GB storage and 10M reads/month. The project uses ~1 GB total.
-- **Catch**: Cloudflare requires a payment method on file even for free-tier R2. No charge unless usage exceeds the limit.
+### C1. Cloudflare R2 & R2 Data Catalog — Bronze Iceberg + Serving Parquet
+- **Why**: `atlas-bronze-iceberg` hosts Apache Iceberg Bronze tables via R2 Data Catalog (`PyIceberg`), `atlas-serving` hosts exported Gold Parquet snapshots read by Streamlit (`v2/`), and `atlas-raw` stores raw source artifacts. Zero egress fees.
+- **Used in**: All ingest, `bronze_sync`, Modal, `export_serving_marts`, and public UI serving (`DATA_BACKEND=r2_parquet`).
+- **Cost**: free up to 10 GB storage and 10M reads/month (current total R2 usage is `0.2501 GB`).
+- **Catch**: Cloudflare requires a payment method on file even for free-tier R2, and R2 Data Catalog requires a default-jurisdiction bucket (`atlas-bronze-iceberg`).
 - **Steps**:
-  1. Sign-in or registration at cloudflare.com.
-  2. From the dashboard left sidebar, activate **R2**.
-  3. A payment method must be added when prompted (no charge unless usage exceeds free tier).
-  4. **My Profile → API Tokens → Create Token → R2 → "Edit"** scope. Restrict to the account; allow object reads + writes.
-  5. Retain the **Access Key ID**, **Secret Access Key**, and the **Account ID** (visible in the R2 sidebar URL).
-- **Secrets**: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_R2_ACCESS_KEY_ID`, `CLOUDFLARE_R2_SECRET_ACCESS_KEY`.
+  1. Sign-in or registration at cloudflare.com and activate **R2**.
+  2. **R2 API Tokens → Create Token → Object Read & Write** for `CLOUDFLARE_R2_ACCESS_KEY_ID` and `CLOUDFLARE_R2_SECRET_ACCESS_KEY`.
+  3. **Account API Tokens → Create Token** with **Workers R2 Storage: Edit** + **Workers R2 Data Catalog: Edit** for `CLOUDFLARE_API_TOKEN`.
+  4. Run `tofu -chdir=infra apply` to provision `atlas-raw`, `atlas-bronze-iceberg` (+ Basin Catalog), and `atlas-serving`, then copy `catalog_uri` and `warehouse` into `.env.local`.
+- **Secrets**: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_R2_ACCESS_KEY_ID`, `CLOUDFLARE_R2_SECRET_ACCESS_KEY`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ICEBERG_CATALOG_URI`, `CLOUDFLARE_ICEBERG_WAREHOUSE`.
 
 ### C2. MotherDuck — the warehouse
 - **Why**: cloud-hosted DuckDB. Holds the modeled Silver/Gold tables (`dim_protein`, `dim_disease`, `dim_drug`, the fact tables). The Streamlit app queries this in production.
@@ -96,7 +98,7 @@ ANTHROPIC_API_KEY=...
   2. At Part 6, configure it to point at the repo's `apps/ui/app.py`. Dependencies are
      installed from `apps/ui/requirements.txt` (a minimal subset of `pyproject.toml`,
      scoped to what the UI imports), not the repo-root `pyproject.toml`.
-- **Secrets**: configured in the Streamlit Cloud UI, not in `.env.local`. `MOTHERDUCK_TOKEN` and any UI tokens are added there.
+- **Secrets**: configured in the Streamlit Cloud UI, not `.env.local` for production (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_R2_ACCESS_KEY_ID`, `CLOUDFLARE_R2_SECRET_ACCESS_KEY` for default `r2_parquet` serving; optional `DATA_BACKEND=motherduck` + `MOTHERDUCK_TOKEN` for local debugging). Note `apps/ui/requirements.txt` pins 8 packages synced with `pyproject.toml`/`uv.lock`.
 
 ### F2. Keep-alive — two GitHub Actions workflows
 
@@ -129,10 +131,13 @@ The actual data inputs. All public, all bulk-downloadable, no signup:
 |---|---|---|
 | UniProt | Reviewed human proteins (sequences, function text, IDs) | `ftp.uniprot.org` + REST API at `rest.uniprot.org` |
 | STRING-DB | Protein-protein interactions | `stringdb-downloads.org` |
-| Human Protein Atlas | Tissue + subcellular localization | `proteinatlas.org/about/download` |
-| Open Targets | Diseases + drugs aggregated | `platform.opentargets.org/downloads` |
+| Human Protein Atlas | Subcellular localization + consensus RNA tissue expression (`nTPM`) | `proteinatlas.org/about/download` |
+| Open Targets | Diseases, datasource evidence, clinical drugs, MoA, multi-release history | `platform.opentargets.org/downloads` |
+| ChEMBL 37 | Human single-protein quantitative bioactivity & target IDs | `ftp.ebi.ac.uk/pub/databases/chembl/ChEMBLdb/latest/` |
+| gnomAD v4.1 | Gene constraint scores (`LOEUF`, `pLI`, `mis_z`) | `gnomad.broadinstitute.org` |
+| Reactome | Human pathway memberships (`UniProt2Reactome_All_Levels.txt`) | `reactome.org/download/current/` |
 
-No accounts required for any of these. The ingest assets in Parts 1 and 2 fetch them directly.
+No accounts required for any of these. Note `chembl_bioactivity_raw` temporarily extracts `chembl_37.db` (`30.48 GB`) locally during DuckDB filtering before removing the temp file (~35+ GB temporary free space on `TEMP` required during ingestion).
 
 ---
 
@@ -153,8 +158,8 @@ Tools and services deliberately excluded from the stack:
 ## Verification checklist
 
 - [ ] `git --version`, `python --version`, `uv --version`, and `tofu version` all return versions.
-- [ ] `.env.local` exists in the project root, is gitignored, and contains all seven secret values listed above.
-- [ ] Cloudflare R2 dashboard shows R2 active (for v2 Bronze Iceberg, token also requires R2 Data Catalog scope).
+- [ ] `.env.local` exists in the project root, is gitignored, and contains the `.env.example` values listed above.
+- [ ] Cloudflare R2 dashboard shows `atlas-raw`, `atlas-bronze-iceberg` (R2 Data Catalog enabled), and `atlas-serving`.
 - [ ] MotherDuck dashboard shows the `atlas` database and persistent R2 secret (`REGION 'auto'`).
 - [ ] Modal dashboard shows an authenticated workspace.
 - [ ] Anthropic console shows an API key and an active monthly budget cap.
