@@ -16,7 +16,7 @@ import polars as pl
 from dagster import AssetExecutionContext, MaterializeResult, MetadataValue, asset
 
 from atlas.logging import logger
-from atlas.resources.r2 import R2Resource
+from atlas.resources.iceberg import IcebergResource
 
 SEARCH_URL = "https://rest.uniprot.org/uniprotkb/search"
 QUERY = "reviewed:true AND organism_id:9606"
@@ -178,28 +178,34 @@ def _release_tag(release: str | None) -> str:
 
 @asset(group_name="ingest", compute_kind="python")
 def uniprot_human_reviewed_raw(
-    context: AssetExecutionContext, r2: R2Resource
+    context: AssetExecutionContext, iceberg: IcebergResource
 ) -> MaterializeResult[Any]:
-    """Reviewed human UniProt entries, flattened to Bronze Parquet.
+    """Reviewed human UniProt entries, flattened to Bronze Iceberg.
 
-    Produces: ~20k-row Parquet of the manifest's UniProt fields.
-    Depends on: the UniProt REST API and the R2 resource.
-    Lands at: ``r2://atlas-raw/uniprot/v{release}/uniprot_human_reviewed_raw.parquet``.
+    Produces: ~20k-row Iceberg table of the manifest's UniProt fields.
+    Depends on: the UniProt REST API and the Iceberg resource.
+    Lands at: ``bronze.uniprot`` in R2 Data Catalog (``atlas-bronze-iceberg``).
     """
     with httpx.Client(timeout=60.0, headers={"Accept": "application/json"}) as client:
         entries, release = fetch_all(client)
 
     df = build_dataframe(entries)
     tag = _release_tag(release)
-    key = f"uniprot/v{tag}/uniprot_human_reviewed_raw.parquet"
-    r2.write_parquet(df, key)
+    # 1. Commit the reviewed human proteome snapshot to Bronze Iceberg.
+    snapshot_id = iceberg.write_table(df, "uniprot", release=tag)
 
-    context.log.info("Wrote %d UniProt records to r2://%s/%s", df.height, r2.bucket, key)
+    context.log.info(
+        "Wrote %d UniProt records to %s.uniprot (snapshot %d)",
+        df.height,
+        iceberg.namespace,
+        snapshot_id,
+    )
     return MaterializeResult(
         metadata={
             "num_records": MetadataValue.int(df.height),
             "uniprot_release": MetadataValue.text(tag),
-            "r2_key": MetadataValue.text(key),
+            "iceberg_table": MetadataValue.text(f"{iceberg.namespace}.uniprot"),
+            "snapshot_id": MetadataValue.int(snapshot_id),
             "preview": MetadataValue.md(f"```\n{df.head(5)}\n```"),
         }
     )

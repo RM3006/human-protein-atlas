@@ -14,11 +14,12 @@ import polars as pl
 from dagster import AssetExecutionContext, MaterializeResult, MetadataValue, asset
 
 from atlas.logging import logger
-from atlas.resources.r2 import R2Resource
+from atlas.resources.iceberg import IcebergResource
 
 # HPA releases annually. Pin to the current release; bump when HPA ships v25.
 HPA_VERSION = "v24"
 HPA_URL = "https://www.proteinatlas.org/download/proteinatlas.tsv.zip"
+HPA_TISSUE_URL = "https://www.proteinatlas.org/download/tsv/rna_tissue_consensus.tsv.zip"
 R2_KEY = f"hpa/{HPA_VERSION}/hpa_proteome.parquet"
 
 # Columns from the HPA v24 file. Note: "Tissue expression" was removed in v24;
@@ -53,6 +54,22 @@ RAW_SCHEMA: dict[str, pl.DataType] = {
     "disease_involvement": pl.String(),
 }
 
+_TISSUE_COLUMNS = ["Gene", "Gene name", "Tissue", "nTPM"]
+
+_TISSUE_RENAME: dict[str, str] = {
+    "Gene": "ensembl_gene_id",
+    "Gene name": "gene_symbol",
+    "Tissue": "tissue_name",
+    "nTPM": "ntpm",
+}
+
+TISSUE_RAW_SCHEMA: dict[str, pl.DataType] = {
+    "ensembl_gene_id": pl.String(),
+    "gene_symbol": pl.String(),
+    "tissue_name": pl.String(),
+    "ntpm": pl.Float64(),
+}
+
 
 def parse_hpa_tsv(content: bytes) -> pl.DataFrame:
     """Parse HPA TSV bytes into a typed Bronze DataFrame.
@@ -79,13 +96,15 @@ def parse_hpa_tsv(content: bytes) -> pl.DataFrame:
 
 
 @asset(group_name="ingest", compute_kind="python")
-def hpa_proteome_raw(context: AssetExecutionContext, r2: R2Resource) -> MaterializeResult[Any]:
-    """Human Protein Atlas proteome summary -> Bronze Parquet.
+def hpa_proteome_raw(
+    context: AssetExecutionContext, iceberg: IcebergResource
+) -> MaterializeResult[Any]:
+    """Human Protein Atlas proteome summary -> Bronze Iceberg.
 
-    Produces: Parquet with tissue expression, subcellular location, protein class,
+    Produces: Iceberg table with tissue expression, subcellular location, protein class,
               and disease involvement for ~20k proteins.
-    Depends on: proteinatlas.tsv bulk download and the R2 resource.
-    Lands at: r2://atlas-raw/hpa/v24/hpa_proteome.parquet.
+    Depends on: proteinatlas.tsv bulk download and the Iceberg resource.
+    Lands at: ``bronze.hpa`` in R2 Data Catalog (``atlas-bronze-iceberg``).
     """
     with httpx.Client(timeout=120.0, follow_redirects=True) as client:
         logger.info("Downloading HPA proteome from %s...", HPA_URL)
@@ -100,14 +119,88 @@ def hpa_proteome_raw(context: AssetExecutionContext, r2: R2Resource) -> Material
             content = tsv.read()
 
     df = parse_hpa_tsv(content)
-    r2.write_parquet(df, R2_KEY)
+    # 1. Commit the HPA proteome summary snapshot to Bronze Iceberg.
+    snapshot_id = iceberg.write_table(df, "hpa", release=HPA_VERSION)
 
-    context.log.info("Wrote %d HPA records to r2://%s/%s", df.height, r2.bucket, R2_KEY)
+    context.log.info(
+        "Wrote %d HPA records to %s.hpa (snapshot %d)",
+        df.height,
+        iceberg.namespace,
+        snapshot_id,
+    )
     return MaterializeResult(
         metadata={
             "num_records": MetadataValue.int(df.height),
             "hpa_version": MetadataValue.text(HPA_VERSION),
-            "r2_key": MetadataValue.text(R2_KEY),
+            "iceberg_table": MetadataValue.text(f"{iceberg.namespace}.hpa"),
+            "snapshot_id": MetadataValue.int(snapshot_id),
+            "preview": MetadataValue.md(f"```\n{df.head(5)}\n```"),
+        }
+    )
+
+
+def parse_hpa_tissue_consensus_tsv(content: bytes) -> pl.DataFrame:
+    """Parse HPA rna_tissue_consensus.tsv bytes into a typed Bronze DataFrame.
+
+    Pure and side-effect free; tested independently of network I/O.
+    """
+    # 1. Read explicit columns as strings, rename, drop missing keys, and cast nTPM.
+    df = (
+        pl.read_csv(
+            io.BytesIO(content),
+            separator="\t",
+            columns=_TISSUE_COLUMNS,
+            null_values=["", "NA"],
+            infer_schema_length=0,
+        )
+        .rename(_TISSUE_RENAME)
+        .filter(pl.col("ensembl_gene_id").is_not_null() & pl.col("tissue_name").is_not_null())
+        .unique(subset=["ensembl_gene_id", "tissue_name"], keep="first", maintain_order=True)  # pyright: ignore[reportUnknownMemberType]
+        .cast(TISSUE_RAW_SCHEMA)  # pyright: ignore[reportArgumentType]
+    )
+    return df
+
+
+@asset(group_name="ingest", compute_kind="python")
+def hpa_tissue_consensus_raw(
+    context: AssetExecutionContext, iceberg: IcebergResource
+) -> MaterializeResult[Any]:
+    """Human Protein Atlas consensus RNA tissue expression -> Bronze Iceberg.
+
+    Produces: ~1M-row Iceberg table of (ensembl_gene_id, tissue_name, ntpm).
+    Depends on: rna_tissue_consensus.tsv bulk download and the Iceberg resource.
+    Lands at: ``bronze.hpa_tissue_consensus`` in R2 Data Catalog.
+    """
+    # 1. Download and extract rna_tissue_consensus.tsv from the HPA zip archive.
+    with httpx.Client(timeout=120.0, follow_redirects=True) as client:
+        logger.info("Downloading HPA tissue consensus from %s...", HPA_TISSUE_URL)
+        response = client.get(HPA_TISSUE_URL)
+        response.raise_for_status()
+
+    with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
+        tsv_names = [n for n in zf.namelist() if n.endswith(".tsv")]
+        if not tsv_names:
+            raise RuntimeError(
+                f"No .tsv file found inside HPA tissue zip. Contents: {zf.namelist()}"
+            )
+        with zf.open(tsv_names[0]) as tsv:
+            content = tsv.read()
+
+    # 2. Parse and commit the quantitative organ expression snapshot to Bronze Iceberg.
+    df = parse_hpa_tissue_consensus_tsv(content)
+    snapshot_id = iceberg.write_table(df, "hpa_tissue_consensus", release=HPA_VERSION)
+    context.log.info(
+        "Wrote %d HPA tissue consensus rows to %s.hpa_tissue_consensus (snapshot %d)",
+        df.height,
+        iceberg.namespace,
+        snapshot_id,
+    )
+    return MaterializeResult(
+        metadata={
+            "num_records": MetadataValue.int(df.height),
+            "hpa_version": MetadataValue.text(HPA_VERSION),
+            "iceberg_table": MetadataValue.text(f"{iceberg.namespace}.hpa_tissue_consensus"),
+            "snapshot_id": MetadataValue.int(snapshot_id),
             "preview": MetadataValue.md(f"```\n{df.head(5)}\n```"),
         }
     )

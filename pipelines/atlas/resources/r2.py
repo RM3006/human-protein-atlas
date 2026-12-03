@@ -67,6 +67,17 @@ class R2Resource(ConfigurableResource):  # pyright: ignore[reportMissingTypeArgu
         """Row count of the Parquet object at ``bucket/key``."""
         return self.read_parquet(key).height
 
+    def write_bytes(
+        self, data: bytes, key: str, *, content_type: str = "application/octet-stream"
+    ) -> None:
+        """Upload raw bytes to ``bucket/key`` (overwrites)."""
+        self._client().put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
+
+    def read_bytes(self, key: str) -> bytes:
+        """Download raw bytes from ``bucket/key``."""
+        obj = self._client().get_object(Bucket=self.bucket, Key=key)
+        return obj["Body"].read()
+
     def write_json(self, data: object, key: str) -> None:
         """Serialize ``data`` to JSON and upload to ``bucket/key`` (overwrites)."""
         body = json.dumps(data, default=str).encode("utf-8")

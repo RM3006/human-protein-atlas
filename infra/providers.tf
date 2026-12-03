@@ -16,3 +16,8 @@ provider "aws" {
     s3 = "https://${var.cloudflare_account_id}.r2.cloudflarestorage.com"
   }
 }
+
+# 1. Authenticate the Cloudflare provider for R2 Data Catalog and bucket lifecycle resources.
+provider "cloudflare" {
+  api_token = var.cloudflare_api_token
+}

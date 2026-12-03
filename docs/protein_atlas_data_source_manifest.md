@@ -15,43 +15,42 @@ A reviewer reading the repo will look for exactly this document. Having it is th
 
 ---
 
-## The five sources at a glance
+## The seven active sources at a glance
 
-| # | Source | What it gives the story card | Access | Format | License |
+| # | Source | What it adds to the atlas | Access | Format | License |
 |---|---|---|---|---|---|
-| 1 | **UniProt** | Name, sequence, length, family, raw function text | REST API + bulk FTP | JSON / TSV / FASTA | CC-BY 4.0 |
-| 2 | **STRING-DB** | "Who this protein talks to" — interaction partners | Bulk download | TSV (gzipped) | CC-BY 4.0 |
-| 3 | **Human Protein Atlas** | "Where in the body" — tissue expression, subcellular location | Bulk download | TSV | CC-BY-SA 3.0 |
-| 4 | **Open Targets** | "When broken" — disease associations + "Drugs" — therapy links | Bulk download | Parquet | CC0 (fully open) |
-| 5 | **ChEMBL** | "How strongly drugs bind" — IC50, Ki, pChEMBL bioactivity | REST API + SQL dump | JSON / SQLite | CC-BY-SA 3.0 |
+| 1 | **UniProt** (`2026_01`) | Name, sequence, length, family, raw function text | REST API + bulk FTP | JSON | CC-BY 4.0 |
+| 2 | **STRING-DB** (`v12.0`) | High-confidence protein-protein interactions | Bulk download | TSV (gzipped) | CC-BY 4.0 |
+| 3 | **Human Protein Atlas** (`v24`) | Subcellular location, protein class, consensus organ RNA (`nTPM` + Tau) | Bulk download | TSV / ZIP | CC-BY-SA 3.0 |
+| 4 | **Open Targets** (`25.03`–`26.03`) | Disease hierarchy, channel evidence, clinical drugs, MoA, tractability, safety, SCD2 history | Bulk download | Parquet | CC0 |
+| 5 | **ChEMBL** (`v37`) | Quantitative potency (`pchembl_value`, `IC50`/`Ki`) & target IDs | Bulk SQL dump + TXT mapping | SQLite (DuckDB-filtered) + TSV | CC-BY-SA 3.0 |
+| 6 | **gnomAD** (`v4.1`) | Gene constraint metrics (`LOEUF`, `pLI`, `mis_z`) | Bulk download | TSV | ODbL / CC-BY 4.0 |
+| 7 | **Reactome** | Human protein-to-pathway memberships | Bulk download | TSV | CC0 |
 
-**Anchor identifier across all five: the UniProt accession** (e.g., `P01308` for insulin). Every other source either uses this directly or has a mapping table that brings it back to UniProt. This is the single non-negotiable design decision — pick the anchor early and everything else falls into place.
+**Anchor identifier across all seven: the UniProt accession** (e.g., `P01308` for insulin). Every other source either uses this directly or joins deterministically through UniProt's `ensembl_gene_id` / `string_protein_id` mappings (never on gene symbol).
 
 ---
 
-## How the five sources connect
+## How the seven sources connect
 
 ```
-                          ┌─────────────────────┐
-                          │      UniProt        │  ← anchor: accession (e.g. P01308)
-                          │  (every protein)    │     also: HGNC symbol, Ensembl ID
-                          └──────────┬──────────┘
-                                     │
-              ┌─────────────┬────────┼────────┬─────────────────┐
-              │             │        │        │                 │
-              ▼             ▼        ▼        ▼                 ▼
-      ┌───────────┐  ┌──────────┐  ┌────┐  ┌──────────────┐  ┌─────────┐
-      │  STRING   │  │   HPA    │  │ OT │  │  Open Targets│  │ ChEMBL  │
-      │           │  │          │  │    │  │              │  │         │
-      │ joins via │  │ joins via│  │ via│  │  joins via   │  │joins via│
-      │   ENSP    │  │ UniProt  │  │Ens-│  │ Ensembl gene │  │ UniProt │
-      │ (→ map to │  │ direct   │  │embl│  │ id (→ map to │  │  direct │
-      │  UniProt) │  │ column   │  │gene│  │   UniProt)   │  │ column  │
-      └───────────┘  └──────────┘  └────┘  └──────────────┘  └─────────┘
-       interactions   tissues      diseases  drugs           bioactivity
+                          ┌────────────────────────────┐
+                          │          UniProt           │  ← anchor: uniprot_accession (P01308)
+                          │   (20,429 reviewed human)  │     also: ensembl_gene_id, string_protein_id
+                          └─────────────┬──────────────┘
+                                        │
+        ┌───────────────┬───────────────┼───────────────┬───────────────┬───────────────┐
+        ▼               ▼               ▼               ▼               ▼               ▼
+ ┌────────────┐  ┌────────────┐  ┌────────────┐  ┌────────────┐  ┌────────────┐  ┌────────────┐
+ │   STRING   │  │    HPA     │  │Open Targets│  │   ChEMBL   │  │   gnomAD   │  │  Reactome  │
+ │            │  │            │  │            │  │            │  │            │  │            │
+ │ 9606.ENSP  │  │ UniProt +  │  │   ENSG*    │  │ component  │  │   ENSG*    │  │  UniProt   │
+ │ (4-tier →  │  │ ENSG* RNA  │  │ proteinIds │  │  accession │  │ MANE/canon │  │   direct   │
+ │  UniProt)  │  │ consensus  │  │ → UniProt  │  │ → UniProt  │  │ → ENSG     │  │   column   │
+ └────────────┘  └────────────┘  └────────────┘  └────────────┘  └────────────┘  └────────────┘
+  interactions     tissues +      diseases/drugs   bioactivity     constraint       pathways
+                  specificity     MoA + history     (pChEMBL)       (LOEUF/pLI)
 ```
-
-Three of the five (HPA, ChEMBL, UniProt itself) give you the UniProt accession directly in their files. Two (STRING and Open Targets) use a different ID and need a mapping step. The mapping is simple — UniProt's own `idmapping` files do it — but it has to happen, and forgetting it is the #1 way new pipelines silently lose half their data.
 
 ---
 
@@ -206,11 +205,8 @@ The "Made in / Travels through / Acts on" body diagram on the insulin card came 
 
 **Files**:
 
-- `proteinatlas.tsv` (~40 MB) — the all-in-one file with one row per gene and many wide columns
-- `normal_tissue.tsv` (~50 MB) — long-format tissue-expression detail
-- `subcellular_location.tsv` (~10 MB) — long-format subcellular detail
-
-For v1, **just `proteinatlas.tsv` is enough** — it has the summary fields we need.
+- `proteinatlas.tsv` (`hpa_proteome_raw`) — wide summary table with one row per gene (`Uniprot`, `Protein class`, `RNA tissue specificity`, `RNA tissue distribution`, `Subcellular location`).
+- `rna_tissue_consensus.tsv.zip` (`hpa_tissue_consensus_raw`) — long-format consensus RNA expression across 50+ tissues (`Gene` Ensembl ID, `Gene name`, `Tissue`, `nTPM`; **1,026,292** Bronze rows), joined via `stg_uniprot.ensembl_gene_id` to build quantitative `fact_protein_tissue` (`981,037` rows) plus Yanai tissue-specificity Tau (`tissue_specificity_tau`) and `top_tissue` on `dim_protein`.
 
 ### What we pull from `proteinatlas.tsv`
 
@@ -266,14 +262,18 @@ It also gives you a single composite confidence score per gene-disease pair that
 
 Open Targets releases quarterly with semantic versioning like `24.09` (year.month). Get the latest. Files are **Parquet**, which is data-engineering paradise: typed, compressed, columnar, splittable, readable by DuckDB and Spark and pandas alike.
 
-**Datasets to pull** (only these four, the rest are out of scope for v1):
+**Datasets pulled** (latest `v26.03` plus `25.03` & `25.09` history snapshots):
 
-| Dataset (v26.03 path) | Contents | Volume |
+| Dataset (v26.03 path) | Contents | Bronze Table |
 |---|---|---|
-| `output/target/` | Target metadata, proteinIds | ~50 MB |
-| `output/disease/disease.parquet` | EFO disease ontology (single file since v26.03) | ~7 MB |
-| `output/association_overall_direct/` | Gene-disease evidence scores | ~500 MB |
-| `output/clinical_target/clinical_target.parquet` | Drug-target-disease triples (replaces removed `knownDrugsAggregated`) | ~3 MB |
+| `output/target/` | Target metadata, `proteinIds`, `tractability`, `safetyLiabilities` (`78,691` rows) | `bronze.ot_targets` |
+| `output/disease/disease.parquet` | EFO disease ontology, `parents`, `therapeuticAreas`, `ontology` (`47,030` rows) | `bronze.ot_diseases` |
+| `output/association_overall_direct/` | Gene-disease overall association scores | `bronze.ot_associations` |
+| `output/association_by_datasource_direct/` | Evidence split across genetic, somatic, known drug, literature, RNA (`4,732,211` rows) | `bronze.ot_associations_datasource` |
+| `output/clinical_target/clinical_target.parquet` | Drug-target-disease triples (replaces pre-26.03 `known_drug/`) | `bronze.ot_drugs` |
+| `output/drug_molecule/` | Drug display names (`prefName`) and drug modality | `bronze.ot_drug_molecules` |
+| `output/drug_mechanism_of_action/` | Target drug mechanism of action and `actionType` (`6,505` rows) | `bronze.ot_drug_moa` |
+| `25.03`, `25.09`, `26.03` history partitions | Normalized historical `overall_score` (`1,707,638` rows) & `max_phase` (`34,713` rows) for `dbt snapshots` | `bronze.ot_associations_history`, `bronze.ot_drug_phase_history` |
 
 > **v26.03 layout change**: prior versions used `output/etl/parquet/{dataset}/`. From v26.03 the path is `output/{dataset}/` directly. `disease` and `clinical_target` are now single Parquet files rather than partitioned directories.
 
@@ -354,45 +354,37 @@ For every target row, OT *already includes* a `proteinIds` list. You don't need 
 
 ---
 
-## Source 5 — ChEMBL
+## Source 5 — ChEMBL (v37, Active)
 
 ### What it is
 
-ChEMBL is EMBL-EBI's database of bioactive molecules with drug-like properties. It contains ~2.4M compounds, ~20M activity measurements, and ~15,000 protein targets. Where Open Targets says "this drug targets this protein," ChEMBL says **"this drug binds this protein with IC50 = 2 nM, measured in this assay, published in this paper."**
+ChEMBL is EMBL-EBI's database of bioactive molecules with drug-like properties. Where Open Targets links drugs to targets and clinical phases, ChEMBL provides quantitative binding/inhibition potency (`pchembl_value`, `IC50`, `Ki`, `EC50`, `Kd`) and target identifiers.
 
 ### Why we need it
 
-Two reasons. **First**, for the deeper story-card slot showing affinity ranges (the heatmap I sketched in earlier mockups for kinases × inhibitors). **Second**, ChEMBL is the source of truth for drug *chemistry* — SMILES strings, molecular weight, modality (small molecule vs antibody) — which you'll want if you ever extend the project to molecular visualizations.
+1. Populates `dim_protein.chembl_target_id` across human single-protein targets (**6,244** proteins matched).
+2. Populates `fact_bioactivity` (**2,027,554** aggregated `(chembl_id, uniprot_accession, standard_type)` rows across **4,717** human proteins) with `median_pchembl`, `assay_count`, and `min_ic50_nm`.
 
-For v1 you can defer ChEMBL and rely on Open Targets's `knownDrugsAggregated/`. **For v2 (the part of the project that demonstrates "I can also handle quantitative bioactivity data"), bring ChEMBL in.**
+### How we ingest it
 
-### How to get it
+Two Dagster assets in `pipelines/atlas/assets/ingest/chembl.py`:
 
-Three options:
-
-- **Full SQLite dump** (~25 GB): [https://chembl.gitbook.io/chembl-interface-documentation/downloads](https://chembl.gitbook.io/chembl-interface-documentation/downloads). Heaviest but lets you query offline.
-- **REST API**: [https://www.ebi.ac.uk/chembl/api/data/](https://www.ebi.ac.uk/chembl/api/data/). Best for targeted queries (e.g., "give me all activities for UniProt P01308").
-- **MCP server (the connector available in this session)**: `mcp__plugin_bio-research_chembl__*` tools — `compound_search`, `target_search`, `get_bioactivity`, `get_mechanism`, `drug_search`, `get_admet`. Fastest for ad-hoc exploration during development.
-
-For the bulk load, use the REST API filtered to the ~100 curated proteins; that's ~100 calls, no SQL dump needed.
+- `chembl_targets_raw` downloads `https://ftp.ebi.ac.uk/pub/databases/chembl/ChEMBLdb/latest/chembl_uniprot_mapping.txt`, prioritizes `SINGLE PROTEIN` targets over protein complexes, and deduplicates per `uniprot_accession` (**12,371** rows).
+- `chembl_bioactivity_raw` streams `chembl_37_sqlite.tar.gz` (`30.48 GB` uncompressed `chembl_37.db`) to temporary local disk, filters via DuckDB hash joins (`ATTACH ... (TYPE SQLITE, READ_ONLY)`) in ~5.6 s (`organism = 'Homo sapiens'`, `target_type = 'SINGLE PROTEIN'`, `pchembl_value IS NOT NULL`, `cs.accession IS NOT NULL`), deletes the temp DB immediately, and writes **2,597,207** Bronze rows to Iceberg.
 
 ### What we pull
 
-For each curated UniProt protein, call the API endpoint `target/uniprot/{accession}` then `activity?target_chembl_id={id}&pchembl_value__gte=6`:
-
 | Column | Example | Used for |
 |---|---|---|
-| `molecule_chembl_id` | `CHEMBL941` | Drug ID (e.g., imatinib) |
-| `target_chembl_id` | `CHEMBL1862` | Target ID |
-| `standard_type` | `IC50` | Type of measurement |
-| `standard_value` | `2` | The number |
-| `standard_units` | `nM` | Units |
-| `pchembl_value` | `8.7` | -log10 of activity in molar; comparable across IC50/Ki/EC50 |
-| `assay_description` | `Inhibition of human ABL1 kinase` | Context |
+| `chembl_id` (`molecule_dictionary`) | `CHEMBL941` | Drug/compound ChEMBL ID |
+| `uniprot_accession` (`component_sequences.accession`) | `P00519` | **Direct join key to `dim_protein`** |
+| `chembl_target_id` (`target_dictionary.chembl_id`) | `CHEMBL1862` | Populates `dim_protein.chembl_target_id` |
+| `standard_type` | `IC50` | Assay readout type |
+| `standard_value` | `2.0` | Raw potency magnitude |
+| `standard_units` | `nM` | Measurement units |
+| `pchembl_value` | `8.7` | Standardized `-log10(molar)` activity |
 
 ### How it joins
-
-ChEMBL has a direct UniProt accession column on its `target_components` table:
 
 ```
 ChEMBL target:    CHEMBL1862 (ABL1 kinase)
@@ -403,19 +395,35 @@ ChEMBL target:    CHEMBL1862 (ABL1 kinase)
                   P00519 (ABL1)  ←  joins to dim_protein
 ```
 
-The MCP `target_search` tool and the REST API both surface this mapping automatically.
-
 ### License, cadence, volume
 
-- **License**: CC-BY-SA 3.0. Attribution required; share-alike if you republish the raw data. Display-through-UI is fine.
-- **Refresh cadence**: Major releases every ~6 months (currently v34). **Refresh annually.**
-- **Volume**: full dump is ~25 GB, but for our use (top-100 proteins, pChEMBL ≥ 6) the slice is ~20 MB.
+- **License**: CC-BY-SA 3.0.
+- **Refresh cadence**: Refresh alongside major ChEMBL releases (currently `v37`).
+- **Volume**: Filtered human single-protein slice compresses cleanly inside the ~130.5 MB Bronze Iceberg footprint.
 
 ### Gotchas
 
-- **Many measurement types and units**: IC50, Ki, EC50, Kd, in nM, μM, % inhibition, etc. Always filter by `pchembl_value IS NOT NULL` to get the standardized, comparable values.
-- **Multiple assays per drug-target pair** are normal. Aggregate by `MEDIAN(pchembl_value)`, not `MIN` or `MAX` (which both have biased outlier behavior).
-- **Approved drugs have `max_phase = 4`**, clinical-trial drugs `1-3`, preclinical `0.5`. For the story card, filter to `max_phase >= 4`.
+- **Many measurement types and units**: `pchembl_value IS NOT NULL` filters out non-standardizable readouts.
+- **Multiple assays per drug-target-type**: `fact_bioactivity` aggregates via `MEDIAN(pchembl_value)`, `COUNT(*)`, and `MIN(CASE WHEN standard_units = 'nM' THEN standard_value END)`.
+- **Avoid unhinted SQLite nested loops**: querying the 30.48 GB SQLite file in Python `sqlite3` triggers nested-loop scans on `target_dictionary` × `component_sequences`; DuckDB's `sqlite` extension executes the 6-way join in ~5.6 s locally.
+
+---
+
+## Source 6 — gnomAD v4.1 (Active)
+
+- **URL**: `https://gnomad.broadinstitute.org/` (`gnomad.v4.1.constraint_metrics.tsv`).
+- **What we pull** (`gnomad_constraint_raw`): filters rows with `ENSG*` IDs (dropping RefSeq duplicates), sorts by `is_mane_select DESC, is_canonical DESC`, and keeps 1 row per `ensembl_gene_id` (**18,628** Bronze rows): `loeuf_score` (`lof.oe_ci.upper`), `pli_score` (`lof.pLI`), `mis_z_score` (`mis.z_score`).
+- **How it joins**: joins via `stg_uniprot.ensembl_gene_id` onto `dim_protein` (`17,608` reviewed human proteins populated with `loeuf_score` / `pli_score`).
+- **License / cadence**: ODbL / CC-BY 4.0; static per gnomAD major release (`v4.1`).
+
+---
+
+## Source 7 — Reactome (Active)
+
+- **URL**: `https://reactome.org/download/current/UniProt2Reactome_All_Levels.txt`.
+- **What we pull** (`reactome_pathways_raw`): filters `Homo sapiens` rows and deduplicates `(uniprot_accession, reactome_id)` (**144,589** Bronze rows): `uniprot_accession`, `reactome_id`, `pathway_name`, `evidence_code`.
+- **How it joins**: direct on `uniprot_accession` into `fact_pathway_membership` (**136,563** rows across **11,376** proteins; highest-ranked pathway surfaced on `mart_atlas_points.top_pathway_name`).
+- **License / cadence**: CC0; updated periodically per Reactome quarterly release.
 
 ---
 
@@ -447,149 +455,42 @@ Every value on the card has a traceable provenance. That's the test of a working
 
 ---
 
-## What's deliberately not in the manifest
+## What's deliberately not in the manifest (or deferred)
 
-- **DisGeNET** — superseded by Open Targets, which already includes DisGeNET's evidence with a cleaner CC0 license. One less source to wrangle.
-- **OMIM** — the gold standard for monogenic-disease curation but commercially licensed. Open Targets aggregates the freely-redistributable subset.
-- **Reactome / KEGG pathways** — pathway membership is interesting but doesn't fit the story-card layout. Add in v3 if at all.
-- **AlphaFold structures** — 3D structures are visually impressive but require a viewer (Mol*, NGL) that's a separate engineering project. Out of scope.
-- **PubMed abstracts** — literature linking is rich but is its own enormous data engineering problem (NER, entity resolution, ranking). The story card's narrative paragraph is hand-written or LLM-generated, not literature-extracted.
-- **GTEx** — tissue expression at the RNA level. HPA covers this slot more cleanly for our use case.
-
-If a reviewer asks "why didn't you include X?", these are the answers. Knowing what you didn't include is as important as knowing what you did.
+- **DisGeNET** — superseded by Open Targets, which already includes DisGeNET evidence with a CC0 license.
+- **OMIM** — commercially licensed; Open Targets aggregates the freely redistributable subset.
+- **KEGG pathways** — commercially restricted for bulk automation; **Reactome** provides CC0 pathway coverage instead.
+- **ClinVar** — planned for v2 Phase 3 (GRCh38 missense hotspots + ESM-2 zero-shot benchmark).
+- **AlphaFold DB** — 0 MB stored in the warehouse; planned for client-side `.cif` fetch in Phase 4.
+- **PubMed abstracts** — out of scope (story-card narratives are curated or Claude Haiku rewrites of UniProt `FUNCTION`).
+- **GTEx** — bulk tissue RNA coverage is handled more cleanly via HPA `rna_tissue_consensus.tsv`.
 
 ---
 
-## The minimum warehouse schema this implies
+## Gold warehouse schema (`models/marts/`)
 
-Once you have the five sources, the warehouse table design is straightforward. **One dimension table for the protein**, one each for diseases and drugs, and a few fact tables for the many-to-many joins.
+All 13 Gold tables enforce `contract: enforced: true` in `models/marts/_schema.yml`, alongside two SCD Type 2 snapshot tables in `snapshots.*`:
 
-```sql
--- The anchor: one row per protein, joined to UniProt
-CREATE TABLE dim_protein (
-    uniprot_accession   VARCHAR PRIMARY KEY,    -- e.g. P01308
-    gene_symbol         VARCHAR,                -- INS
-    protein_name        VARCHAR,                -- Insulin
-    sequence_length     INTEGER,                -- 110
-    sequence            TEXT,                   -- amino acid string
-    pfam_id             VARCHAR,                -- PF00049
-    function_raw        TEXT,                   -- UniProt FUNCTION text
-    function_friendly   TEXT,                   -- LLM-rewritten or hand-written
-    tagline             VARCHAR,                -- short subtitle on card
-    is_curated          BOOLEAN,                -- TRUE for the 100
-    family_group        VARCHAR,                -- coarse family bucket for atlas color; derived from HPA Protein class via family_group_map seed; 'Unclassified' fallback
-    ensembl_gene_id     VARCHAR,                -- for joining Open Targets
-    string_protein_id   VARCHAR,                -- for joining STRING
-    chembl_target_id    VARCHAR,                -- for joining ChEMBL
-    updated_at          TIMESTAMP
-);
-
--- Tissue expression from HPA (many tissues per protein)
-CREATE TABLE fact_protein_tissue (
-    uniprot_accession   VARCHAR,                -- FK to dim_protein
-    tissue              VARCHAR,                -- "pancreas"
-    expression_level    VARCHAR                 -- "High", "Medium", "Low", "Not detected"
-);
-
--- Interactions from STRING
--- Grain: one row per unordered pair (uniprot_a < uniprot_b), no self-loops —
--- canonicalized at the mart layer (see "How it joins" above for why).
-CREATE TABLE fact_interaction (
-    uniprot_a           VARCHAR,                -- FK to dim_protein, LEAST(a, b)
-    uniprot_b           VARCHAR,                -- FK to dim_protein, GREATEST(a, b)
-    combined_score      INTEGER                 -- 0-1000, MAX across paralog/symmetric duplicates
-);
-
--- Diseases (dimension), one row per EFO term
-CREATE TABLE dim_disease (
-    efo_id              VARCHAR PRIMARY KEY,    -- EFO_0001359
-    disease_name        VARCHAR,                -- "type 1 diabetes mellitus"
-    therapeutic_area    VARCHAR                 -- "Endocrine system disease"
-);
-
--- Protein-disease association from Open Targets
--- Grain: one row per (protein, disease) pair — paralog duplicates collapsed
--- via MAX(overall_score) at the mart layer (see "How it joins" above).
--- Rows with MAX(overall_score) < 0.1 are dropped (trace-noise floor; ~84% of
--- raw pairs, see the "score floor" note under "How it joins").
-CREATE TABLE fact_protein_disease (
-    uniprot_accession   VARCHAR,                -- FK
-    efo_id              VARCHAR,                -- FK
-    overall_score       NUMERIC                 -- 0.1-1, MAX across paralog duplicates
-);
-
--- Drugs (dimension)
-CREATE TABLE dim_drug (
-    chembl_id           VARCHAR PRIMARY KEY,    -- CHEMBL1201631
-    drug_name           VARCHAR,                -- "Humulin"
-    max_phase           SMALLINT,               -- 4
-    modality            VARCHAR                 -- "Small molecule", "Antibody", etc.
-);
-
--- Drug-target-disease triples from Open Targets
--- efo_id is extracted as `UNNEST(disease_ids).diseaseId` from clinical_target's
--- list-of-STRUCT(diseaseFromSource, diseaseId) — not the raw struct (see
--- Open Targets "How it joins" above). Joins dim_disease.efo_id at ~100%.
-CREATE TABLE fact_drug_target_disease (
-    chembl_id           VARCHAR,                -- FK
-    uniprot_accession   VARCHAR,                -- FK
-    efo_id              VARCHAR,                -- FK, extracted .diseaseId (nullable)
-    mechanism_of_action VARCHAR
-);
-
--- Bioactivity (v2 only, from ChEMBL)
-CREATE TABLE fact_bioactivity (
-    chembl_id           VARCHAR,                -- FK
-    uniprot_accession   VARCHAR,                -- FK
-    standard_type       VARCHAR,                -- "IC50"
-    pchembl_value       NUMERIC                 -- -log10 molar
-);
-
--- The ML output: ESM-2 embeddings + UMAP coords
-CREATE TABLE fact_embedding (
-    uniprot_accession   VARCHAR PRIMARY KEY,
-    embedding           FLOAT[],                -- 1280-dim ESM-2 mean-pooled vector
-    umap_x              FLOAT,                  -- UMAP 2D projection (n_neighbors=15, cosine)
-    umap_y              FLOAT,
-    model_version       VARCHAR,                -- "esm2_t33_650M"
-    was_truncated       BOOLEAN,                -- TRUE if sequence was clipped to 1022 aa
-    computed_at         TIMESTAMP
-);
-
--- Precomputed nearest-neighbor lookup, derived from fact_embedding (Part 9; replaced
--- a live Qdrant vector-search call — see ARCHITECTURE.md "Nearest-neighbor lookup").
--- Grain: one row per (protein, one of its top-20 neighbors), exact cosine similarity.
-CREATE TABLE fact_protein_neighbor (
-    uniprot_accession   VARCHAR,                -- FK to dim_protein, the queried protein
-    neighbor_accession  VARCHAR,                -- FK to dim_protein, a similar protein
-    similarity          FLOAT,                  -- cosine similarity, 0-1
-    rank                INTEGER                 -- 1 = most similar, 20 = least (of the top 20)
-);
-
--- Amino-acid composition, derived from dim_protein.sequence (Part 8, no external
--- source). Grain: one row per (protein, amino_acid_code) for the 20 standard
--- amino acids. Non-standard residues (e.g. selenocysteine 'U') are excluded, so
--- pct_of_sequence sums to just under 100% for the handful of proteins carrying them.
-CREATE TABLE fact_protein_aa_composition (
-    uniprot_accession   VARCHAR,                -- FK to dim_protein
-    amino_acid_code     VARCHAR,                -- FK to seed_amino_acids
-    count               INTEGER,                -- residues of this type in the sequence
-    pct_of_sequence     DOUBLE                  -- count / sequence_length * 100, rounded to 2dp
-);
-
--- Amino-acid reference data (hand-written seed, not derived from any source)
-CREATE TABLE seed_amino_acids (
-    amino_acid_code     VARCHAR PRIMARY KEY,    -- A, R, N, ... (20 standard codes)
-    name                VARCHAR,                -- "Alanine"
-    three_letter_code   VARCHAR,                -- "Ala"
-    category            VARCHAR,                -- "Nonpolar aliphatic", "Aromatic", ...
-    produced_by_body    BOOLEAN,                -- FALSE for the 9 essential amino acids
-    description         VARCHAR,                -- one-sentence biochemistry note
-    deficiency_note     VARCHAR                 -- NULL for non-essential amino acids (rule 5)
-);
-```
-
-This is a textbook **star schema**: `dim_protein` and `dim_disease` and `dim_drug` at the center, fact tables linking them. dbt models it cleanly. DuckDB / MotherDuck queries it fast. Every story card is **one query**: pick a `uniprot_accession`, fan out via the fact tables, return.
+- **Dimensions**:
+  - `dim_protein` (`20,429` rows): anchor table (`uniprot_accession`, `gene_symbol`, `protein_name`, `sequence_length`, `sequence`, `pfam_id`, `function_raw`, `function_friendly`, `tagline`, `is_curated`, `ensembl_gene_id`, `string_protein_id`, `chembl_target_id`, `loeuf_score`, `pli_score`, `mis_z_score`, `is_druggable_sm`, `is_druggable_ab`, `has_safety_liability`, `tissue_specificity_tau`, `top_tissue`, `tissue_specificity`, `tissue_distribution`, `protein_class`, `subcellular_location`, `family_group`, `updated_at`).
+  - `dim_disease` (`47,030` rows): `efo_id`, `disease_name`, `therapeutic_area`, `ontology_depth` (recursive CTE over `parents`).
+  - `dim_drug` (`4,704` rows): `chembl_id`, `drug_name`, `max_phase`, `modality`.
+- **Facts**:
+  - `fact_protein_tissue` (`981,037` rows): `(uniprot_accession, tissue_name, ntpm, tissue_rank)`.
+  - `fact_interaction` (`226,495` rows): `(uniprot_a, uniprot_b, combined_score)` unordered pairs with `combined_score >= 700`.
+  - `fact_protein_disease` (`697,330` rows): `(uniprot_accession, efo_id, overall_score)` filtered to `overall_score >= 0.1`.
+  - `fact_protein_disease_evidence` (`4,346,458` rows): `(uniprot_accession, efo_id, genetic_score, somatic_score, known_drug_score, literature_score, rna_score)`.
+  - `fact_protein_aa_composition` (`408,580` rows): `(uniprot_accession, amino_acid_code, count, pct_of_sequence)`.
+  - `fact_drug_target_disease` (`119,762` rows): `(chembl_id, uniprot_accession, efo_id, mechanism_of_action, action_type)`.
+  - `fact_bioactivity` (`2,027,554` rows): `(chembl_id, uniprot_accession, standard_type, median_pchembl, assay_count, min_ic50_nm)`.
+  - `fact_pathway_membership` (`136,563` rows): `(uniprot_accession, reactome_id, pathway_name, evidence_code)`.
+- **Pre-joined Serving Marts**:
+  - `mart_target_prioritization` (`697,330` rows): protein-disease evidence channels + druggability/safety/constraint/tissue flags + uncapped KPIs (`total_partners`, `total_diseases`, `total_drugs_phase3plus`, `max_drug_phase`, `nearest_drugged_neighbor_sim`).
+  - `mart_atlas_points` (`20,428` rows): 2D UMAP coordinates + target flags + `top_pathway_name`.
+- **ML Tables (`ml.*`) & Seeds (`seed_*`)**:
+  - `ml.fact_embedding` (`20,431` rows; `embedding[1280]` stripped from `r2://atlas-serving/v2/fact_embedding.parquet`), `ml.fact_protein_neighbor` (`408,620` rows), `seed_amino_acids` (`20` rows), `dim_protein_editorial` (`100` rows), `family_group_map`.
+- **SCD Type 2 Snapshots (`snapshots.*`)**:
+  - `snap_drug_target_phase`, `snap_disease_evidence` (stepped sequentially across `25.03` → `25.09` → `26.03`).
 
 ---
 
@@ -597,45 +498,32 @@ This is a textbook **star schema**: `dim_protein` and `dim_disease` and `dim_dru
 
 | Source | Cadence | Strategy |
 |---|---|---|
-| UniProt | Quarterly | Full reload — only ~30 MB |
-| STRING | Once (it ships v12 only every ~2 years) | Full reload on new major version |
-| Human Protein Atlas | Annual | Full reload |
-| Open Targets | Quarterly | Full reload of the four datasets we use |
-| ChEMBL | Annual (v2 only) | Full reload of filtered slice |
-| Embeddings (ESM-2) | On protein add | Incremental — only embed new sequences |
-
-**No incremental ETL is required for v1.** Every source is small enough that "full reload" is faster and simpler than incremental diff logic. This is a deliberate simplification; you can add incremental loads later if the data grows. Right now, the entire stack fits in a few hundred MB.
+| UniProt | Quarterly | Full Iceberg snapshot reload (`uniprot_human_reviewed_raw`) + `bronze/uniprot` sync |
+| STRING | Major release (~2 yr) | Full reload (`string_interactions_raw`) + `bronze/string` sync |
+| Human Protein Atlas | Annual | Full reload (`hpa_proteome_raw`, `hpa_tissue_consensus_raw`) + `bronze/hpa*` sync |
+| Open Targets | Quarterly | Full reload of active 26.03+ datasets + sequential `dbt snapshot` steps for history |
+| ChEMBL | Semi-annual / annual | Full local DuckDB-filtered extract (`chembl_targets_raw`, `chembl_bioactivity_raw`) |
+| gnomAD / Reactome | Per upstream release | Full reload (`gnomad_constraint_raw`, `reactome_pathways_raw`) + sync |
+| Embeddings (ESM-2) | On protein add / model bump | Modal batch run (`protein_embeddings`) + `protein_neighbors` recompute |
 
 ### Refresh checklist
 
-Nothing schedules a refresh — there is no cron or scheduled ingest job, so it only happens when someone runs it. Steps for whichever source changed:
-
-1. Bump that source's version var in `models/dbt_project.yml` (`uniprot_version`, `string_version`, `hpa_version`, or `ot_version` — one `ot_version` covers all four Open Targets datasets).
-2. Re-run that source's Dagster ingest asset(s) so the new version lands in R2:
-   `uv run dagster asset materialize --select <asset_name> -m atlas.definitions`, where `<asset_name>` is `uniprot_human_reviewed_raw`, `string_interactions_raw`, `hpa_proteome_raw`, or one of `ot_targets_raw` / `ot_diseases_raw` / `ot_associations_raw` / `ot_drugs_raw` / `ot_drug_molecules_raw`.
-3. Rebuild the warehouse against the real data: `cd models`, then optionally `dbt parse --target dev` as a fast connection/compile check, then `dbt build --target dev`. The build automatically runs every test, including the two tagged `real_data` (`assert_dim_protein_volume_sane`, `assert_dim_protein_family_group_valid`) — no separate command needed; they're excluded only in CI (`--exclude tag:real_data`) because CI's zero-row fixtures can never satisfy a volume/cardinality check.
-4. **Step 3 has to actually be run against `--target dev`, not `--target ci`.** Day-to-day development typically runs against `ci` (in-memory DuckDB + fixtures), which never touches these two tests at all — they only exist to catch a source silently returning wrong-shaped or truncated data (the failure class ordinary schema tests miss; see `models/tests/assert_dim_protein_volume_sane.sql`), and that can only be checked against the real warehouse. A failure here shows up exactly like any other failing test — the point of this checklist item is making sure the `dev` run happens at all, not that the failure is somehow hidden if it does.
+1. Bump the relevant version var in `models/dbt_project.yml` (`uniprot_version`, `string_version`, `hpa_version`, `ot_version`, `gnomad_version`, `chembl_version`). `upstream_release_sensor` also checks UniProt and Open Targets FTP headers.
+2. Materialize the updated Bronze ingest asset(s), their `bronze/<table_name>` sync assets, and `atlas_dbt_assets` + `export_serving_marts` via Dagster:
+   `uv run dagster asset materialize --select <assets> -m atlas.definitions`
+3. When adding a new historical Open Targets release, step `dbt snapshot --project-dir models --profiles-dir models --target dev --vars '{"ot_snapshot_release": "<YY.MM>"}'` in chronological order before rebuilding marts.
+4. Ensure `--target dev` runs (not just `--target ci`), because `tag:real_data` assertions validate production cardinality and zero-stub invariants, and verify `export_serving_marts` lands updated Parquet bundles at `r2://atlas-serving/v2/`.
 
 ---
 
 ## License summary
 
-All five sources are **free for portfolio use**. Three are CC-BY (attribution), one is CC-BY-SA (share-alike, only matters if you republish raw data), one is CC0 (no restrictions). Attribution lives in the source footer of every story card and on the project README.
-
-```
-Sources: UniProt (CC-BY 4.0) · STRING-DB (CC-BY 4.0) ·
-         Human Protein Atlas (CC-BY-SA 3.0) · Open Targets (CC0) ·
-         ChEMBL (CC-BY-SA 3.0)
-```
-
-No source requires API keys for the bulk-download path used by this project.
+Sources: UniProt (CC-BY 4.0) · STRING-DB (CC-BY 4.0) · Human Protein Atlas (CC-BY-SA 3.0) · Open Targets (CC0) · ChEMBL (CC-BY-SA 3.0) · gnomAD (ODbL / CC-BY 4.0) · Reactome (CC0).
 
 ---
 
 ## Working notes
 
-- Store every raw source download in `cloudflare-r2://atlas-raw/{source}/v{version}/` so old versions are reproducible. Never overwrite.
-- Each source's ingest is a separate Dagster asset. The asset materializes Parquet in R2 (`cloudflare-r2://atlas-bronze/{source}/`).
-- dbt transforms Bronze → Silver → Gold. Gold = the seven tables above. The story-card API reads Gold only.
-- The schema, including embeddings and the precomputed nearest-neighbor table, lives entirely in MotherDuck — no separate vector database.
-- Run all joins through the `uniprot_accession` column. Resist the temptation to join on gene symbol; symbols change over time, accessions do not.
+- Bronze canonical snapshots live in Apache Iceberg on Cloudflare R2 Data Catalog (`atlas-bronze-iceberg`), replicated into MotherDuck `bronze.*` via `bronze_sync` using local DuckDB `1.5.2`.
+- MotherDuck executes dbt transformations, SCD Type 2 snapshots, and `real_data` quality checks; public UI serving reads sorted ZSTD Parquet snapshots exported to `r2://atlas-serving/v2/`.
+- Every cross-database join uses `uniprot_accession`. Never join across sources on gene symbol.

@@ -166,3 +166,107 @@ models:
         description: "Plain-English rewrite. NULL if function_raw was absent."
       - name: tagline
         description: "One-sentence summary. NULL if function_raw was absent."
+
+  - name: stg_hpa_tissue
+    description: "HPA consensus RNA expression (nTPM) per Ensembl gene and organ."
+    columns:
+      - name: ensembl_gene_id
+        tests:
+          - not_null
+      - name: tissue_name
+        tests:
+          - not_null
+      - name: ntpm
+        tests:
+          - not_null
+
+  - name: stg_gnomad
+    description: "gnomAD v4.1 human gene constraint metrics (LOEUF, pLI, mis_z)."
+    columns:
+      - name: ensembl_gene_id
+        tests:
+          - unique
+          - not_null
+
+  - name: stg_reactome
+    description: "Reactome human pathway memberships mapped to UniProt accessions."
+    columns:
+      - name: uniprot_accession
+        tests:
+          - not_null
+      - name: reactome_id
+        tests:
+          - not_null
+
+  - name: stg_chembl_targets
+    description: "ChEMBL UniProt-to-target ID mapping."
+    columns:
+      - name: uniprot_accession
+        tests:
+          - unique
+          - not_null
+      - name: chembl_target_id
+        tests:
+          - not_null
+
+  - name: stg_chembl_bioactivity
+    description: "ChEMBL human single-protein pChEMBL bioactivity records."
+    columns:
+      - name: chembl_id
+        tests:
+          - not_null
+      - name: uniprot_accession
+        tests:
+          - not_null
+      - name: pchembl_value
+        tests:
+          - not_null
+
+  - name: stg_ot_associations_datasource
+    description: "Open Targets datasource-level gene-disease evidence scores."
+    columns:
+      - name: ensembl_gene_id
+        tests:
+          - not_null
+      - name: efo_id
+        tests:
+          - not_null
+      - name: datasource_id
+        tests:
+          - not_null
+
+  - name: stg_ot_drug_moa
+    description: "Open Targets drug mechanism of action unnested to (chembl_id, ensembl_gene_id)."
+    columns:
+      - name: chembl_id
+        tests:
+          - not_null
+      - name: ensembl_gene_id
+        tests:
+          - not_null
+
+  - name: stg_ot_associations_history
+    description: "Multi-release Open Targets association score history (25.03, 25.09, 26.03)."
+    columns:
+      - name: release_version
+        tests:
+          - not_null
+      - name: ensembl_gene_id
+        tests:
+          - not_null
+      - name: efo_id
+        tests:
+          - not_null
+
+  - name: stg_ot_drug_phase_history
+    description: "Multi-release Open Targets drug-target phase history (25.03, 25.09, 26.03)."
+    columns:
+      - name: release_version
+        tests:
+          - not_null
+      - name: chembl_id
+        tests:
+          - not_null
+      - name: ensembl_gene_id
+        tests:
+          - not_null

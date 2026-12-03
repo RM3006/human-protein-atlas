@@ -188,6 +188,8 @@ def test_targets_dataset_columns_are_present() -> None:
                 "approvedSymbol": ["INS"],
                 "approvedName": ["insulin"],
                 "proteinIds": [None],
+                "tractability": [None],
+                "safetyLiabilities": [None],
                 "extra": ["drop_me"],
             }
         )

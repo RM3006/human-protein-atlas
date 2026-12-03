@@ -1,9 +1,4 @@
-"""Generate zero-row Bronze Parquet stubs for offline CI.
-
-Each stub has the exact schema the corresponding staging model reads from
-read_parquet(). Zero rows let dbt build every model (producing empty tables
-with correct column types) so that unit tests can subsequently introspect
-upstream relations and run against their own inline mock data.
+"""Generate zero-row Bronze and ML Parquet stubs for offline CI.
 
 Run once whenever a source schema changes:
     uv run python models/fixtures/build_bronze_stubs.py
@@ -56,7 +51,7 @@ write(
     "string/v12.0/string_interactions.parquet",
 )
 
-# --- HPA ---
+# --- HPA summary + tissue consensus ---
 write(
     pl.DataFrame(
         schema={
@@ -72,7 +67,77 @@ write(
     "hpa/v24/hpa_proteome.parquet",
 )
 
-# --- Open Targets: associations ---
+write(
+    pl.DataFrame(
+        schema={
+            "ensembl_gene_id": pl.String,
+            "gene_symbol": pl.String,
+            "tissue_name": pl.String,
+            "ntpm": pl.Float64,
+        }
+    ),
+    "hpa/v24/hpa_tissue_consensus.parquet",
+)
+
+# --- gnomAD ---
+write(
+    pl.DataFrame(
+        schema={
+            "ensembl_gene_id": pl.String,
+            "gene_symbol": pl.String,
+            "transcript_id": pl.String,
+            "is_canonical": pl.Boolean,
+            "is_mane_select": pl.Boolean,
+            "loeuf_score": pl.Float64,
+            "pli_score": pl.Float64,
+            "mis_z_score": pl.Float64,
+        }
+    ),
+    "gnomad/v4.1/gnomad_constraint.parquet",
+)
+
+# --- Reactome ---
+write(
+    pl.DataFrame(
+        schema={
+            "uniprot_accession": pl.String,
+            "reactome_id": pl.String,
+            "pathway_name": pl.String,
+            "evidence_code": pl.String,
+        }
+    ),
+    "reactome/reactome_pathways.parquet",
+)
+
+# --- ChEMBL ---
+write(
+    pl.DataFrame(
+        schema={
+            "uniprot_accession": pl.String,
+            "chembl_target_id": pl.String,
+            "target_name": pl.String,
+            "target_type": pl.String,
+        }
+    ),
+    "chembl/v37/chembl_targets.parquet",
+)
+
+write(
+    pl.DataFrame(
+        schema={
+            "chembl_id": pl.String,
+            "uniprot_accession": pl.String,
+            "chembl_target_id": pl.String,
+            "standard_type": pl.String,
+            "pchembl_value": pl.Float64,
+            "standard_value": pl.Float64,
+            "standard_units": pl.String,
+        }
+    ),
+    "chembl/v37/chembl_bioactivity.parquet",
+)
+
+# --- Open Targets ---
 write(
     pl.DataFrame(
         schema={
@@ -84,14 +149,32 @@ write(
     "opentargets/v26.03/ot_associations.parquet",
 )
 
-# --- Open Targets: diseases ---
 write(
-    pl.DataFrame(schema={"id": pl.String, "name": pl.String}),
+    pl.DataFrame(
+        schema={
+            "diseaseId": pl.String,
+            "targetId": pl.String,
+            "aggregationValue": pl.String,
+            "associationScore": pl.Float64,
+            "evidenceCount": pl.Int64,
+        }
+    ),
+    "opentargets/v26.03/ot_associations_datasource.parquet",
+)
+
+write(
+    pl.DataFrame(
+        schema={
+            "id": pl.String,
+            "name": pl.String,
+            "parents": pl.List(pl.String),
+            "therapeuticAreas": pl.List(pl.String),
+            "ontology": pl.Struct({"isTherapeuticArea": pl.Boolean}),
+        }
+    ),
     "opentargets/v26.03/ot_diseases.parquet",
 )
 
-# --- Open Targets: targets ---
-# proteinIds is a List of {source, id} structs; list_filter in stg_ot_targets uses it.
 write(
     pl.DataFrame(
         schema={
@@ -99,13 +182,15 @@ write(
             "approvedSymbol": pl.String,
             "approvedName": pl.String,
             "proteinIds": pl.List(pl.Struct({"source": pl.String, "id": pl.String})),
+            "tractability": pl.List(
+                pl.Struct({"modality": pl.String, "id": pl.String, "value": pl.Boolean})
+            ),
+            "safetyLiabilities": pl.List(pl.Struct({"event": pl.String})),
         }
     ),
     "opentargets/v26.03/ot_targets.parquet",
 )
 
-# --- Open Targets: drugs (clinical_target) ---
-# diseases is a List of structs; fact_drug_target_disease unnests on .diseaseId.
 write(
     pl.DataFrame(
         schema={
@@ -118,7 +203,6 @@ write(
     "opentargets/v26.03/ot_drugs.parquet",
 )
 
-# --- Open Targets: drug molecules ---
 write(
     pl.DataFrame(
         schema={
@@ -130,6 +214,42 @@ write(
     "opentargets/v26.03/ot_drug_molecules.parquet",
 )
 
+write(
+    pl.DataFrame(
+        schema={
+            "actionType": pl.String,
+            "mechanismOfAction": pl.String,
+            "chemblIds": pl.List(pl.String),
+            "targets": pl.List(pl.String),
+        }
+    ),
+    "opentargets/v26.03/ot_drug_moa.parquet",
+)
+
+write(
+    pl.DataFrame(
+        schema={
+            "release_version": pl.String,
+            "targetId": pl.String,
+            "diseaseId": pl.String,
+            "overall_score": pl.Float64,
+        }
+    ),
+    "opentargets/history/ot_associations_history.parquet",
+)
+
+write(
+    pl.DataFrame(
+        schema={
+            "release_version": pl.String,
+            "drugId": pl.String,
+            "targetId": pl.String,
+            "max_phase": pl.Int16,
+        }
+    ),
+    "opentargets/history/ot_drug_phase_history.parquet",
+)
+
 # --- LLM rewrites ---
 write(
     pl.DataFrame(
@@ -137,7 +257,33 @@ write(
             "uniprot_accession": pl.String,
             "function_friendly": pl.String,
             "tagline": pl.String,
+            "model_id": pl.String,
+            "generated_at": pl.Datetime(time_unit="us"),
         }
     ),
     "llm/v2026_06/protein_rewrites.parquet",
+)
+
+# --- ML outputs ---
+write(
+    pl.DataFrame(
+        schema={
+            "uniprot_accession": pl.String,
+            "umap_x": pl.Float32,
+            "umap_y": pl.Float32,
+        }
+    ),
+    "ml/fact_embedding.parquet",
+)
+
+write(
+    pl.DataFrame(
+        schema={
+            "uniprot_accession": pl.String,
+            "neighbor_accession": pl.String,
+            "similarity": pl.Float32,
+            "rank": pl.Int32,
+        }
+    ),
+    "ml/fact_protein_neighbor.parquet",
 )

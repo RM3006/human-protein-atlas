@@ -1,0 +1,11 @@
+{
+  "name": "life-science-advisor",
+  "displayName": "Life Science Advisor",
+  "version": "0.1.0",
+  "description": "On-demand computational drug discovery, structural biology, and translational medicine reviewer for the Human Protein Atlas workbench.",
+  "suggestedPrompts": [
+    "Run a bio-review on our v2 architecture plan and scoring logic",
+    "Audit how our dbt staging and mart models process ChEMBL and Open Targets data",
+    "Review the ESM-2 druggability transfer and ClinVar benchmark for scientific flaws"
+  ]
+}

@@ -8,5 +8,11 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 5.0"
     }
+
+    # 1. Manage v2 R2 buckets, lifecycle rules, and R2 Data Catalog via Cloudflare API.
+    cloudflare = {
+      source  = "cloudflare/cloudflare"
+      version = "~> 5.19"
+    }
   }
 }

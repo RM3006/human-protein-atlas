@@ -107,3 +107,56 @@ unit_tests:
         - {uniprot_accession: "TEST1", amino_acid_code: "W", count: 0, pct_of_sequence: 0.0}
         - {uniprot_accession: "TEST1", amino_acid_code: "Y", count: 0, pct_of_sequence: 0.0}
         - {uniprot_accession: "TEST1", amino_acid_code: "V", count: 0, pct_of_sequence: 0.0}
+
+  - name: test_dim_disease_recursive_therapeutic_area
+    description: >
+      dim_disease walks parents recursively from therapeutic area roots and
+      computes ontology_depth and therapeutic_area.
+    model: dim_disease
+    given:
+      - input: ref('stg_ot_diseases')
+        rows:
+          - {efo_id: "EFO_ROOT", disease_name: "nervous system disease", parents: [], is_therapeutic_area: true}
+          - {efo_id: "EFO_MID", disease_name: "neurodegenerative disease", parents: ["EFO_ROOT"], is_therapeutic_area: false}
+          - {efo_id: "EFO_LEAF", disease_name: "Parkinson disease", parents: ["EFO_MID"], is_therapeutic_area: false}
+    expect:
+      rows:
+        - {efo_id: "EFO_ROOT", disease_name: "nervous system disease", therapeutic_area: "nervous system disease", ontology_depth: 0}
+        - {efo_id: "EFO_MID", disease_name: "neurodegenerative disease", therapeutic_area: "nervous system disease", ontology_depth: 1}
+        - {efo_id: "EFO_LEAF", disease_name: "Parkinson disease", therapeutic_area: "nervous system disease", ontology_depth: 2}
+
+  - name: test_fact_protein_tissue_ranks_by_ntpm_desc
+    description: >
+      fact_protein_tissue aggregates paralogs by MAX(ntpm) and ranks descending.
+    model: fact_protein_tissue
+    given:
+      - input: ref('stg_hpa_tissue')
+        rows:
+          - {ensembl_gene_id: "ENS1", tissue_name: "liver", ntpm: 10.0}
+          - {ensembl_gene_id: "ENS1", tissue_name: "pancreas", ntpm: 250.5}
+      - input: ref('stg_ot_targets')
+        rows:
+          - {ensembl_gene_id: "ENS1", uniprot_accession: "P01308"}
+      - input: ref('dim_protein')
+        rows:
+          - {uniprot_accession: "P01308"}
+    expect:
+      rows:
+        - {uniprot_accession: "P01308", tissue_name: "pancreas", ntpm: 250.5, tissue_rank: 1}
+        - {uniprot_accession: "P01308", tissue_name: "liver", ntpm: 10.0, tissue_rank: 2}
+
+  - name: test_fact_bioactivity_median_and_min_ic50
+    description: >
+      fact_bioactivity computes median_pchembl, assay_count, and min_ic50_nm per endpoint.
+    model: fact_bioactivity
+    given:
+      - input: ref('stg_chembl_bioactivity')
+        rows:
+          - {chembl_id: "CHEMBL85", uniprot_accession: "P14416", standard_type: "Ki", pchembl_value: 8.0, standard_value: 10.0, standard_units: "nM"}
+          - {chembl_id: "CHEMBL85", uniprot_accession: "P14416", standard_type: "Ki", pchembl_value: 9.0, standard_value: 1.0, standard_units: "nM"}
+      - input: ref('dim_protein')
+        rows:
+          - {uniprot_accession: "P14416"}
+    expect:
+      rows:
+        - {chembl_id: "CHEMBL85", uniprot_accession: "P14416", standard_type: "Ki", median_pchembl: 8.5, assay_count: 2, min_ic50_nm: 1.0}
