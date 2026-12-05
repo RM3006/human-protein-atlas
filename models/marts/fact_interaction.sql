@@ -25,7 +25,9 @@ resolved AS (
     SELECT
         s.uniprot_a,
         s.uniprot_b,
-        s.combined_score
+        s.combined_score,
+        s.physical_score,
+        s.is_physical_interaction
     FROM {{ ref('stg_string') }} s
     INNER JOIN proteins pa ON s.uniprot_a = pa.uniprot_accession
     INNER JOIN proteins pb ON s.uniprot_b = pb.uniprot_accession
@@ -33,8 +35,10 @@ resolved AS (
 )
 
 SELECT
-    LEAST(uniprot_a, uniprot_b)    AS uniprot_a,
-    GREATEST(uniprot_a, uniprot_b) AS uniprot_b,
-    MAX(combined_score)            AS combined_score
+    LEAST(uniprot_a, uniprot_b)      AS uniprot_a,
+    GREATEST(uniprot_a, uniprot_b)   AS uniprot_b,
+    MAX(combined_score)              AS combined_score,
+    MAX(physical_score)              AS physical_score,
+    BOOL_OR(is_physical_interaction) AS is_physical_interaction
 FROM resolved
 GROUP BY 1, 2

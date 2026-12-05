@@ -38,6 +38,7 @@ RAW_SCHEMA: dict[str, pl.DataType] = {
     "pfam_ids": pl.List(pl.String()),
     "ensembl_gene_ids": pl.List(pl.String()),
     "string_ids": pl.List(pl.String()),
+    "pdb_count": pl.Int32(),
 }
 
 
@@ -89,6 +90,7 @@ def parse_entry(entry: dict[str, Any]) -> dict[str, Any]:
     pfam_ids: list[str] = []
     ensembl_gene_ids: list[str] = []
     string_ids: list[str] = []
+    pdb_ids: set[str] = set()
     xrefs: list[Any] = entry.get("uniProtKBCrossReferences") or []
     for xref in xrefs:
         database: str | None = xref.get("database")
@@ -97,6 +99,8 @@ def parse_entry(entry: dict[str, Any]) -> dict[str, Any]:
             pfam_ids.append(xref_id)
         elif database == "STRING" and xref_id:
             string_ids.append(xref_id)
+        elif database == "PDB" and xref_id:
+            pdb_ids.add(xref_id)
         elif database == "Ensembl":
             properties: list[Any] = xref.get("properties") or []
             for prop in properties:
@@ -115,6 +119,7 @@ def parse_entry(entry: dict[str, Any]) -> dict[str, Any]:
         "pfam_ids": _unique(pfam_ids),
         "ensembl_gene_ids": _unique(ensembl_gene_ids),
         "string_ids": _unique(string_ids),
+        "pdb_count": len(pdb_ids),
     }
 
 

@@ -18,6 +18,7 @@ from atlas.assets.ingest.string import (
     fetch_aliases,
     resolve_string_ids,
     stream_interactions,
+    stream_physical_scores,
 )
 
 
@@ -196,3 +197,39 @@ def teststream_interactions_round_trips_parquet(tmp_path: Path) -> None:
 
     assert dict(back.schema) == RAW_SCHEMA
     assert back.item(0, "combined_score") == 850
+
+
+def test_stream_interactions_enriches_physical_vs_functional_edges() -> None:
+    links_gz = _gzip_text(
+        "protein1 protein2 combined_score\n9606.ENSP1 9606.ENSP2 900\n9606.ENSP1 9606.ENSP3 820\n"
+    )
+    phys_gz = _gzip_text(
+        "protein1 protein2 combined_score\n"
+        "9606.ENSP2 9606.ENSP1 760\n"
+        "9606.ENSP1 9606.ENSP2 840\n"
+        "9606.ENSP1 9606.ENSP3 400\n"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "physical" in str(request.url):
+            return httpx.Response(200, content=phys_gz)
+        return httpx.Response(200, content=links_gz)
+
+    id_map = {
+        "9606.ENSP1": "P01308",
+        "9606.ENSP2": "P06213",
+        "9606.ENSP3": "P00533",
+    }
+    transport = httpx.MockTransport(handler)
+    with httpx.Client(transport=transport) as client:
+        phys_scores = stream_physical_scores(client, id_map)
+        df = stream_interactions(client, id_map, physical_scores=phys_scores)
+
+    assert phys_scores == {("P01308", "P06213"): 840}
+    phys_row = df.filter(pl.col("uniprot_b") == "P06213")
+    assert phys_row.item(0, "physical_score") == 840
+    assert phys_row.item(0, "is_physical_interaction") is True
+
+    func_row = df.filter(pl.col("uniprot_b") == "P00533")
+    assert func_row.item(0, "physical_score") is None
+    assert func_row.item(0, "is_physical_interaction") is False

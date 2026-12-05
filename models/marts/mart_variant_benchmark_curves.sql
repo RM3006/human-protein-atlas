@@ -15,10 +15,9 @@ WITH scored AS (
       AND v.esm2_llr IS NOT NULL
 ),
 scoped AS (
-    SELECT 'global' AS benchmark_scope, clinical_label, esm2_llr, path_score FROM scored
-    UNION ALL
-    SELECT 'global_2star' AS benchmark_scope, clinical_label, esm2_llr, path_score
-    FROM scored WHERE review_stars >= 2
+    SELECT 'global_2star_plus' AS benchmark_scope, clinical_label, esm2_llr, path_score
+    FROM scored
+    WHERE review_stars >= 2
 ),
 totals AS (
     SELECT

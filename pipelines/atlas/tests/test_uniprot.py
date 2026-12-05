@@ -43,6 +43,7 @@ def test_parse_entry_flattens_every_field() -> None:
     assert row["pfam_ids"] == ["PF00049"]
     assert row["ensembl_gene_ids"] == ["ENSG00000254647"]
     assert row["string_ids"] == ["9606.ENSP00000250971"]
+    assert row["pdb_count"] == 2
 
 
 def test_parse_entry_missing_fields_become_null() -> None:
@@ -59,6 +60,7 @@ def test_parse_entry_missing_fields_become_null() -> None:
     assert row["pfam_ids"] == []
     assert row["ensembl_gene_ids"] == []
     assert row["string_ids"] == []
+    assert row["pdb_count"] == 0
 
 
 def test_build_dataframe_has_expected_schema() -> None:

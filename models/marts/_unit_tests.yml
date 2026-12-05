@@ -11,10 +11,10 @@ unit_tests:
       - input: ref('stg_string')
         rows:
           # symmetric pair — both directions present, different scores
-          - {uniprot_a: "P01308", uniprot_b: "P06213", combined_score: 800}
-          - {uniprot_a: "P06213", uniprot_b: "P01308", combined_score: 900}
+          - {uniprot_a: "P01308", uniprot_b: "P06213", combined_score: 800, physical_score: 750, is_physical_interaction: true}
+          - {uniprot_a: "P06213", uniprot_b: "P01308", combined_score: 900, physical_score: 820, is_physical_interaction: true}
           # self-loop — must be dropped
-          - {uniprot_a: "P01308", uniprot_b: "P01308", combined_score: 750}
+          - {uniprot_a: "P01308", uniprot_b: "P01308", combined_score: 750, physical_score: null, is_physical_interaction: false}
       - input: ref('dim_protein')
         rows:
           - {uniprot_accession: "P01308"}
@@ -22,7 +22,7 @@ unit_tests:
     expect:
       rows:
         # P01308 < P06213 alphabetically → canonical order; MAX score wins
-        - {uniprot_a: "P01308", uniprot_b: "P06213", combined_score: 900}
+        - {uniprot_a: "P01308", uniprot_b: "P06213", combined_score: 900, physical_score: 820, is_physical_interaction: true}
 
   - name: test_fact_protein_disease_floor
     description: >
@@ -110,20 +110,27 @@ unit_tests:
 
   - name: test_dim_disease_recursive_therapeutic_area
     description: >
-      dim_disease walks parents recursively from therapeutic area roots and
-      computes ontology_depth and therapeutic_area.
+      dim_disease resolves multi-label therapeutic_areas from Open Targets root IDs,
+      prioritizes clinical areas (cancer > endocrine/metabolic > integumentary > phenotype),
+      and preserves ontology_depth via recursive CTE.
     model: dim_disease
     given:
       - input: ref('stg_ot_diseases')
         rows:
-          - {efo_id: "EFO_ROOT", disease_name: "nervous system disease", parents: [], is_therapeutic_area: true}
-          - {efo_id: "EFO_MID", disease_name: "neurodegenerative disease", parents: ["EFO_ROOT"], is_therapeutic_area: false}
-          - {efo_id: "EFO_LEAF", disease_name: "Parkinson disease", parents: ["EFO_MID"], is_therapeutic_area: false}
+          - {efo_id: "MONDO_0045024", disease_name: "cancer or benign tumor", parents: [], therapeutic_areas: ["MONDO_0045024"], is_therapeutic_area: true}
+          - {efo_id: "EFO_0010285", disease_name: "integumentary system disease", parents: [], therapeutic_areas: ["EFO_0010285"], is_therapeutic_area: true}
+          - {efo_id: "EFO_0001379", disease_name: "endocrine system disease", parents: [], therapeutic_areas: ["EFO_0001379"], is_therapeutic_area: true}
+          - {efo_id: "EFO_0000651", disease_name: "phenotype", parents: [], therapeutic_areas: ["EFO_0000651"], is_therapeutic_area: true}
+          - {efo_id: "EFO_0000305", disease_name: "breast carcinoma", parents: ["EFO_0010285", "MONDO_0045024"], therapeutic_areas: ["EFO_0010285", "MONDO_0045024"], is_therapeutic_area: false}
+          - {efo_id: "MONDO_0005148", disease_name: "type 2 diabetes mellitus", parents: ["EFO_0000651", "EFO_0001379"], therapeutic_areas: ["EFO_0000651", "EFO_0001379"], is_therapeutic_area: false}
     expect:
       rows:
-        - {efo_id: "EFO_ROOT", disease_name: "nervous system disease", therapeutic_area: "nervous system disease", ontology_depth: 0}
-        - {efo_id: "EFO_MID", disease_name: "neurodegenerative disease", therapeutic_area: "nervous system disease", ontology_depth: 1}
-        - {efo_id: "EFO_LEAF", disease_name: "Parkinson disease", therapeutic_area: "nervous system disease", ontology_depth: 2}
+        - {efo_id: "MONDO_0045024", disease_name: "cancer or benign tumor", therapeutic_area: "cancer or benign tumor", ontology_depth: 0}
+        - {efo_id: "EFO_0010285", disease_name: "integumentary system disease", therapeutic_area: "integumentary system disease", ontology_depth: 0}
+        - {efo_id: "EFO_0001379", disease_name: "endocrine system disease", therapeutic_area: "endocrine system disease", ontology_depth: 0}
+        - {efo_id: "EFO_0000651", disease_name: "phenotype", therapeutic_area: "phenotype", ontology_depth: 0}
+        - {efo_id: "EFO_0000305", disease_name: "breast carcinoma", therapeutic_area: "cancer or benign tumor", ontology_depth: 1}
+        - {efo_id: "MONDO_0005148", disease_name: "type 2 diabetes mellitus", therapeutic_area: "endocrine system disease", ontology_depth: 1}
 
   - name: test_fact_protein_tissue_ranks_by_ntpm_desc
     description: >
@@ -147,23 +154,94 @@ unit_tests:
 
   - name: test_fact_bioactivity_median_and_min_ic50
     description: >
-      fact_bioactivity computes median_pchembl, assay_count, and min_ic50_nm per endpoint.
+      fact_bioactivity computes median_pchembl, median_value_nm, assay_type grain,
+      max_confidence_score, is_clinical_drug, and n_active_targets selectivity count.
     model: fact_bioactivity
     given:
       - input: ref('stg_chembl_bioactivity')
         rows:
-          - {chembl_id: "CHEMBL85", uniprot_accession: "P14416", standard_type: "Ki", pchembl_value: 8.0, standard_value: 10.0, standard_units: "nM"}
-          - {chembl_id: "CHEMBL85", uniprot_accession: "P14416", standard_type: "Ki", pchembl_value: 9.0, standard_value: 1.0, standard_units: "nM"}
+          - {chembl_id: "CHEMBL85", uniprot_accession: "P14416", standard_type: "Ki", assay_type: "B", confidence_score: 9, pchembl_value: 8.0, standard_value: 10.0, standard_units: "nM"}
+          - {chembl_id: "CHEMBL85", uniprot_accession: "P14416", standard_type: "Ki", assay_type: "B", confidence_score: 8, pchembl_value: 10.0, standard_value: 0.1, standard_units: "nM"}
+          - {chembl_id: "CHEMBL85", uniprot_accession: "P00533", standard_type: "IC50", assay_type: "F", confidence_score: 9, pchembl_value: 7.0, standard_value: 100.0, standard_units: "nM"}
       - input: ref('dim_protein')
         rows:
           - {uniprot_accession: "P14416"}
+          - {uniprot_accession: "P00533"}
+      - input: ref('dim_drug')
+        rows:
+          - {chembl_id: "CHEMBL85"}
     expect:
       rows:
-        - {chembl_id: "CHEMBL85", uniprot_accession: "P14416", standard_type: "Ki", median_pchembl: 8.5, assay_count: 2, min_ic50_nm: 1.0}
+        - {chembl_id: "CHEMBL85", uniprot_accession: "P14416", standard_type: "Ki", assay_type: "B", median_pchembl: 9.0, median_value_nm: 1.0, assay_count: 2, max_confidence_score: 9, is_clinical_drug: true, n_active_targets: 2}
+        - {chembl_id: "CHEMBL85", uniprot_accession: "P00533", standard_type: "IC50", assay_type: "F", median_pchembl: 7.0, median_value_nm: 100.0, assay_count: 1, max_confidence_score: 9, is_clinical_drug: true, n_active_targets: 2}
+
+  - name: test_dim_protein_tau_floor_tractability_and_vital_organ
+    description: >
+      dim_protein sets tissue_specificity_tau and top_tissue to NULL when max_tissue_ntpm < 1.0,
+      flags vital-organ top tissues, and preserves tiered SM/AB tractability.
+    model: dim_protein
+    given:
+      - input: ref('stg_uniprot')
+        rows:
+          - {uniprot_accession: "P_SILENT", gene_symbol: "SILENT", protein_name: "Unexpressed", sequence_length: 100, sequence: "M", pfam_id: "PF1", pfam_ids: ["PF1"], function_raw: "Func", ensembl_gene_id: "ENS_S", string_protein_id: null, pdb_count: 0}
+          - {uniprot_accession: "P_HEART", gene_symbol: "KRAS", protein_name: "KRAS", sequence_length: 189, sequence: "M", pfam_id: "PF2", pfam_ids: ["PF2"], function_raw: "GTPase", ensembl_gene_id: "ENS_H", string_protein_id: null, pdb_count: 15}
+      - input: ref('stg_hpa')
+        rows:
+          - {uniprot_accession: "P_HEART", protein_class: "Predicted intracellular proteins", rna_tissue_specificity: "Tissue enriched", rna_tissue_distribution: "Detected in single", subcellular_location: "Plasma membrane"}
+      - input: ref('dim_protein_editorial')
+        rows: []
+      - input: ref('stg_llm_rewrites')
+        rows: []
+      - input: ref('stg_chembl_targets')
+        rows: []
+      - input: ref('stg_ot_targets')
+        rows:
+          - {ensembl_gene_id: "ENS_S", uniprot_accession: "P_SILENT", sm_tractability_tier: "None", ab_tractability_tier: "None", has_protac_tractability: false, has_other_clinical_modality: false, is_druggable_sm: false, is_druggable_ab: false, has_safety_liability: false}
+          - {ensembl_gene_id: "ENS_H", uniprot_accession: "P_HEART", sm_tractability_tier: "Clinical Precedence", ab_tractability_tier: "Predicted Med/Low-Conf", has_protac_tractability: true, has_other_clinical_modality: false, is_druggable_sm: true, is_druggable_ab: false, has_safety_liability: false}
+      - input: ref('stg_gnomad')
+        rows: []
+      - input: ref('stg_hpa_tissue')
+        rows:
+          - {ensembl_gene_id: "ENS_S", tissue_name: "testis", ntpm: 0.4}
+          - {ensembl_gene_id: "ENS_S", tissue_name: "liver", ntpm: 0.0}
+          - {ensembl_gene_id: "ENS_H", tissue_name: "heart muscle", ntpm: 120.0}
+          - {ensembl_gene_id: "ENS_H", tissue_name: "liver", ntpm: 0.0}
+      - input: ref('family_group_map')
+        rows: []
+    expect:
+      rows:
+        - {uniprot_accession: "P_SILENT", pdb_count: 0, has_experimental_structure: false, max_tissue_ntpm: 0.4, tissue_specificity_tau: null, top_tissue: null, is_vital_organ_top_tissue: false, sm_tractability_tier: "None", ab_tractability_tier: "None", has_protac_tractability: false, is_druggable_ab: false, subcellular_compartment: "Unknown"}
+        - {uniprot_accession: "P_HEART", pdb_count: 15, has_experimental_structure: true, max_tissue_ntpm: 120.0, tissue_specificity_tau: 1.0, top_tissue: "heart muscle", is_vital_organ_top_tissue: true, sm_tractability_tier: "Clinical Precedence", ab_tractability_tier: "Predicted Med/Low-Conf", has_protac_tractability: true, is_druggable_ab: false, subcellular_compartment: "Plasma membrane"}
+
+  - name: test_fact_protein_disease_evidence_channel_separation
+    description: >
+      fact_protein_disease_evidence isolates impc into animal_model_score, crispr into
+      functional_score, expression_atlas into rna_score, and prunes to fact_protein_disease.
+    model: fact_protein_disease_evidence
+    given:
+      - input: ref('stg_ot_associations_datasource')
+        rows:
+          - {ensembl_gene_id: "ENS1", efo_id: "EFO_1", datasource_id: "gwas_credible_sets", association_score: 0.80}
+          - {ensembl_gene_id: "ENS1", efo_id: "EFO_1", datasource_id: "impc", association_score: 0.70}
+          - {ensembl_gene_id: "ENS1", efo_id: "EFO_1", datasource_id: "crispr_screen", association_score: 0.60}
+          - {ensembl_gene_id: "ENS1", efo_id: "EFO_1", datasource_id: "expression_atlas", association_score: 0.25}
+          - {ensembl_gene_id: "ENS1", efo_id: "EFO_1", datasource_id: "uniprot_literature", association_score: 0.50}
+          - {ensembl_gene_id: "ENS1", efo_id: "EFO_1", datasource_id: "reactome", association_score: 0.40}
+          - {ensembl_gene_id: "ENS1", efo_id: "EFO_LOW", datasource_id: "europepmc", association_score: 0.02}
+      - input: ref('stg_ot_targets')
+        rows:
+          - {ensembl_gene_id: "ENS1", uniprot_accession: "P01308"}
+      - input: ref('fact_protein_disease')
+        rows:
+          - {uniprot_accession: "P01308", efo_id: "EFO_1"}
+    expect:
+      rows:
+        - {uniprot_accession: "P01308", efo_id: "EFO_1", genetic_score: 0.80, somatic_score: null, known_drug_score: null, functional_score: 0.60, animal_model_score: 0.70, rna_score: 0.25, literature_score: 0.50, pathway_score: 0.40}
 
   - name: test_mart_variant_benchmark_auc_math
     description: >
-      Verify exact ROC-AUC (0.75) and PR-AUC (5/6) calculation in mart_variant_benchmark.
+      Verify exact ROC-AUC (0.75) and PR-AUC (5/6) calculation in mart_variant_benchmark
+      under the deduplicated global_2star_plus scope.
     model: mart_variant_benchmark
     given:
       - input: ref('fact_variant')
@@ -177,43 +255,96 @@ unit_tests:
           - {uniprot_accession: "P04637", gene_symbol: "TP53"}
     expect:
       rows:
-        - {benchmark_scope: "global", uniprot_accession: "ALL", n_variants: 4, n_pathogenic: 2, n_benign: 2, roc_auc: 0.75, pr_auc: 0.8333333333333333, median_llr_pathogenic: -5.0, median_llr_benign: -1.5}
-        - {benchmark_scope: "global_2star", uniprot_accession: "ALL", n_variants: 4, n_pathogenic: 2, n_benign: 2, roc_auc: 0.75, pr_auc: 0.8333333333333333, median_llr_pathogenic: -5.0, median_llr_benign: -1.5}
+        - {benchmark_scope: "global_2star_plus", uniprot_accession: "ALL", n_variants: 4, n_pathogenic: 2, n_benign: 2, roc_auc: 0.75, pr_auc: 0.8333333333333333, median_llr_pathogenic: -5.0, median_llr_benign: -1.5}
 
   - name: test_mart_druggability_transfer_filters_and_pfam
     description: >
-      mart_druggability_transfer retains only undrugged high-evidence proteins with >= 0.85
-      ESM-2 similarity to a Phase 3+ drugged neighbor and computes same_pfam_family.
+      mart_druggability_transfer enforces small-molecule non-withdrawn Phase 3+ neighbors,
+      atomic representative drug selection, genetic support >= 0.10, and full pfam_ids overlap.
     model: mart_druggability_transfer
     given:
       - input: ref('dim_protein')
         rows:
-          - {uniprot_accession: "P_UND", gene_symbol: "G_UND", protein_name: "Undrugged", family_group: "Kinases", pfam_id: "PF00069", loeuf_score: 0.3, pli_score: 0.9, tissue_specificity_tau: 0.8, top_tissue: "brain", is_druggable_sm: true, is_druggable_ab: false, has_safety_liability: false}
-          - {uniprot_accession: "P_DRG", gene_symbol: "G_DRG", protein_name: "Drugged", family_group: "Kinases", pfam_id: "PF00069", loeuf_score: 0.4, pli_score: 0.8, tissue_specificity_tau: 0.5, top_tissue: "liver", is_druggable_sm: true, is_druggable_ab: false, has_safety_liability: false}
-          - {uniprot_accession: "P_LOW", gene_symbol: "G_LOW", protein_name: "LowSim", family_group: "Kinases", pfam_id: "PF00069", loeuf_score: 0.4, pli_score: 0.8, tissue_specificity_tau: 0.5, top_tissue: "liver", is_druggable_sm: true, is_druggable_ab: false, has_safety_liability: false}
+          - {uniprot_accession: "P_UND", gene_symbol: "G_UND", protein_name: "Undrugged", family_group: "Kinases", pfam_id: "PF_SH2", sm_tractability_tier: "Discovery Precedence", subcellular_compartment: "Intracellular", loeuf_score: 0.3, pli_score: 0.9, tissue_specificity_tau: 0.8, top_tissue: "brain", is_druggable_sm: true, is_druggable_ab: false, has_safety_liability: false}
+          - {uniprot_accession: "P_DRG", gene_symbol: "G_DRG", protein_name: "Drugged", family_group: "Kinases", pfam_id: "PF_OTHER", sm_tractability_tier: "Clinical Precedence", subcellular_compartment: "Intracellular", loeuf_score: 0.4, pli_score: 0.8, tissue_specificity_tau: 0.5, top_tissue: "liver", is_druggable_sm: true, is_druggable_ab: false, has_safety_liability: false}
+          - {uniprot_accession: "P_AB", gene_symbol: "G_AB", protein_name: "AntibodyOnly", family_group: "Kinases", pfam_id: "PF00069", sm_tractability_tier: "None", subcellular_compartment: "Plasma membrane", loeuf_score: 0.4, pli_score: 0.8, tissue_specificity_tau: 0.5, top_tissue: "liver", is_druggable_sm: false, is_druggable_ab: true, has_safety_liability: false}
+          - {uniprot_accession: "P_WITH", gene_symbol: "G_WITH", protein_name: "WithdrawnOnly", family_group: "Kinases", pfam_id: "PF00069", sm_tractability_tier: "Clinical Precedence", subcellular_compartment: "Intracellular", loeuf_score: 0.4, pli_score: 0.8, tissue_specificity_tau: 0.5, top_tissue: "liver", is_druggable_sm: true, is_druggable_ab: false, has_safety_liability: false}
+      - input: ref('stg_uniprot')
+        rows:
+          - {uniprot_accession: "P_UND", pfam_ids: ["PF_SH2", "PF00069"]}
+          - {uniprot_accession: "P_DRG", pfam_ids: ["PF_OTHER", "PF00069"]}
+          - {uniprot_accession: "P_AB", pfam_ids: ["PF00069"]}
+          - {uniprot_accession: "P_WITH", pfam_ids: ["PF00069"]}
+      - input: source('ml', 'fact_embedding')
+        rows:
+          - {uniprot_accession: "P_UND", was_truncated: false}
+          - {uniprot_accession: "P_DRG", was_truncated: true}
+          - {uniprot_accession: "P_AB", was_truncated: false}
+          - {uniprot_accession: "P_WITH", was_truncated: false}
       - input: ref('fact_protein_disease')
         rows:
           - {uniprot_accession: "P_UND", efo_id: "EFO_1", overall_score: 0.65}
       - input: ref('dim_disease')
         rows:
-          - {efo_id: "EFO_1", disease_name: "melanoma", therapeutic_area: "cancer"}
+          - {efo_id: "EFO_1", disease_name: "melanoma", therapeutic_area: "cancer or benign tumor"}
       - input: ref('fact_protein_disease_evidence')
         rows:
-          - {uniprot_accession: "P_UND", efo_id: "EFO_1", genetic_score: 0.50}
+          - {uniprot_accession: "P_UND", efo_id: "EFO_1", genetic_score: 0.50, somatic_score: 0.0}
       - input: ref('fact_drug_target_disease')
         rows:
-          - {chembl_id: "CHEMBL1", uniprot_accession: "P_DRG", efo_id: "EFO_1", mechanism_of_action: "Kinase inhibitor"}
-          - {chembl_id: "CHEMBL1", uniprot_accession: "P_LOW", efo_id: "EFO_1", mechanism_of_action: "Kinase inhibitor"}
+          - {chembl_id: "CHEMBL1", uniprot_accession: "P_DRG", efo_id: "EFO_1", mechanism_of_action: "Kinase inhibitor", action_type: "INHIBITOR"}
+          - {chembl_id: "CHEMBL2", uniprot_accession: "P_DRG", efo_id: "EFO_1", mechanism_of_action: "Weaker inhibitor", action_type: "MODULATOR"}
+          - {chembl_id: "CHEMBL_AB", uniprot_accession: "P_AB", efo_id: "EFO_1", mechanism_of_action: "Antibody", action_type: "BLOCKER"}
+          - {chembl_id: "CHEMBL_W", uniprot_accession: "P_WITH", efo_id: "EFO_1", mechanism_of_action: "Withdrawn", action_type: "INHIBITOR"}
       - input: ref('dim_drug')
         rows:
-          - {chembl_id: "CHEMBL1", drug_name: "Imatinib", max_phase: 4, modality: "Small molecule"}
+          - {chembl_id: "CHEMBL1", drug_name: "Imatinib", max_phase: 4, modality: "Small molecule", has_been_withdrawn: false}
+          - {chembl_id: "CHEMBL2", drug_name: "Nilotinib", max_phase: 4, modality: "Small molecule", has_been_withdrawn: false}
+          - {chembl_id: "CHEMBL_AB", drug_name: "Cetuximab", max_phase: 4, modality: "Antibody", has_been_withdrawn: false}
+          - {chembl_id: "CHEMBL_W", drug_name: "OldDrug", max_phase: 4, modality: "Small molecule", has_been_withdrawn: true}
       - input: ref('fact_bioactivity')
         rows:
-          - {chembl_id: "CHEMBL1", uniprot_accession: "P_DRG", median_pchembl: 8.2}
+          - {chembl_id: "CHEMBL1", uniprot_accession: "P_DRG", standard_type: "Ki", assay_type: "B", median_pchembl: 8.2}
+          - {chembl_id: "CHEMBL1", uniprot_accession: "P_DRG", standard_type: "EC50", assay_type: "F", median_pchembl: 8.6}
+          - {chembl_id: "CHEMBL2", uniprot_accession: "P_DRG", standard_type: "IC50", assay_type: "B", median_pchembl: 7.0}
       - input: source('ml', 'fact_protein_neighbor')
         rows:
-          - {uniprot_accession: "P_UND", neighbor_accession: "P_DRG", similarity: 0.875, rank: 1}
-          - {uniprot_accession: "P_UND", neighbor_accession: "P_LOW", similarity: 0.75, rank: 2}
+          - {uniprot_accession: "P_UND", neighbor_accession: "P_DRG", similarity: 0.75, rank: 1}
+          - {uniprot_accession: "P_UND", neighbor_accession: "P_AB", similarity: 0.875, rank: 2}
+          - {uniprot_accession: "P_UND", neighbor_accession: "P_WITH", similarity: 0.875, rank: 3}
     expect:
       rows:
-        - {undrugged_accession: "P_UND", drugged_neighbor_accession: "P_DRG", neighbor_gene_symbol: "G_DRG", esm2_similarity: 0.875, same_pfam_family: true, neighbor_best_pchembl: 8.2}
+        - {undrugged_accession: "P_UND", candidate_clinical_status: "Undrugged", drugged_neighbor_accession: "P_DRG", neighbor_gene_symbol: "G_DRG", neighbor_top_drug_chembl_id: "CHEMBL1", neighbor_top_drug_name: "Imatinib", neighbor_top_action_type: "INHIBITOR", neighbor_drug_pchembl: 8.2, neighbor_drug_pchembl_type: "Ki (B)", neighbor_was_truncated: true, esm2_similarity: 0.75, same_pfam_family: true}
+
+  - name: test_mart_release_diff_epoch_safe_and_material_shifts
+    description: >
+      mart_release_diff excludes cross-epoch drug phase jumps (25.09 known_drug -> 26.03
+      clinical_target) and retains only |score_delta| >= 0.15 disease evidence shifts.
+    model: mart_release_diff
+    given:
+      - input: ref('stg_ot_targets')
+        rows:
+          - {ensembl_gene_id: "ENS1", uniprot_accession: "P00533"}
+      - input: ref('dim_protein')
+        rows:
+          - {uniprot_accession: "P00533", gene_symbol: "EGFR"}
+      - input: ref('dim_disease')
+        rows:
+          - {efo_id: "EFO_1", disease_name: "NSCLC", therapeutic_area: "cancer or benign tumor"}
+      - input: ref('dim_drug')
+        rows:
+          - {chembl_id: "CHEMBL1", drug_name: "Osimertinib"}
+      - input: ref('stg_ot_associations_history')
+        rows:
+          - {release_version: "25.03", ensembl_gene_id: "ENS1", efo_id: "EFO_1", overall_score: 0.40}
+          - {release_version: "25.09", ensembl_gene_id: "ENS1", efo_id: "EFO_1", overall_score: 0.45}
+          - {release_version: "26.03", ensembl_gene_id: "ENS1", efo_id: "EFO_1", overall_score: 0.70}
+      - input: ref('stg_ot_drug_phase_history')
+        rows:
+          - {release_version: "25.03", schema_epoch: "known_drug", chembl_id: "CHEMBL1", ensembl_gene_id: "ENS1", max_phase: 2}
+          - {release_version: "25.09", schema_epoch: "known_drug", chembl_id: "CHEMBL1", ensembl_gene_id: "ENS1", max_phase: 3}
+          - {release_version: "26.03", schema_epoch: "clinical_target", chembl_id: "CHEMBL1", ensembl_gene_id: "ENS1", max_phase: 4}
+    expect:
+      rows:
+        - {diff_type: "disease_evidence_shift", release_from: "25.09", release_to: "26.03", schema_epoch: "overall_direct", uniprot_accession: "P00533", gene_symbol: "EGFR", efo_id: "EFO_1", chembl_id: null, drug_name: null, score_old: 0.45, score_new: 0.70, phase_old: null, phase_new: null, change_label: "Evidence Increased"}
+        - {diff_type: "drug_phase_change", release_from: "25.03", release_to: "25.09", schema_epoch: "known_drug", uniprot_accession: "P00533", gene_symbol: "EGFR", efo_id: null, chembl_id: "CHEMBL1", drug_name: "Osimertinib", score_old: null, score_new: null, phase_old: 2, phase_new: 3, change_label: "Phase Advanced"}

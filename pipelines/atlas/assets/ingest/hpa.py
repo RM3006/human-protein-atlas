@@ -74,21 +74,26 @@ TISSUE_RAW_SCHEMA: dict[str, pl.DataType] = {
 def parse_hpa_tsv(content: bytes) -> pl.DataFrame:
     """Parse HPA TSV bytes into a typed Bronze DataFrame.
 
-    Selects manifest columns, renames to snake_case, deduplicates on
-    ``uniprot_accession`` keeping the first row (some genes have multiple HPA
-    entries per manifest gotchas section).
+    Selects manifest columns, renames to snake_case, splits comma-separated
+    UniProt accessions into individual rows, and deduplicates on
+    ``uniprot_accession`` keeping the first row.
 
     Pure and side-effect free; tested independently of network I/O.
     """
+    # 1. Read explicit columns as strings and split comma-delimited UniProt accessions.
     df = (
         pl.read_csv(
             io.BytesIO(content),
             separator="\t",
             columns=_HPA_COLUMNS,
             null_values=["", "NA"],
-            infer_schema_length=0,  # read all as String; cast below is explicit
+            infer_schema_length=0,
         )
         .rename(_COLUMN_RENAME)
+        .with_columns(pl.col("uniprot_accession").str.split(","))
+        .explode("uniprot_accession", empty_as_null=True)
+        .with_columns(pl.col("uniprot_accession").str.strip_chars())
+        .filter(pl.col("uniprot_accession").is_null() | (pl.col("uniprot_accession") != ""))
         .unique(subset=["uniprot_accession"], keep="first", maintain_order=True)  # pyright: ignore[reportUnknownMemberType]
         .cast(RAW_SCHEMA)  # pyright: ignore[reportArgumentType]
     )

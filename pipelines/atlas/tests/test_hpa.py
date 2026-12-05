@@ -119,6 +119,20 @@ def test_hpa_asset_parse_roundtrip_through_zip() -> None:
     assert df.item(0, "uniprot_accession") == "P01308"
 
 
+def test_parse_hpa_tsv_splits_comma_separated_uniprot_accessions() -> None:
+    tsv = (
+        b"Gene\tUniprot\tProtein class\t"
+        b"RNA tissue specificity\tRNA tissue distribution\t"
+        b"Subcellular location\tDisease involvement\n"
+        b"HIST\tP01234, Q98765\tPredicted intracellular proteins\t"
+        b"Low tissue specificity\tDetected in all\tNucleoplasm\t\n"
+    )
+    df = parse_hpa_tsv(tsv)
+    assert df.height == 2
+    assert set(df["uniprot_accession"].to_list()) == {"P01234", "Q98765"}
+    assert all(g == "HIST" for g in df["gene_symbol"].to_list())
+
+
 def test_parse_hpa_tissue_consensus_tsv_parses_ntpm_and_dedups() -> None:
     tsv = (
         b"Gene\tGene name\tTissue\tnTPM\n"

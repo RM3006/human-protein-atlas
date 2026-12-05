@@ -23,8 +23,10 @@ from atlas.assets.ingest.opentargets import (
     OT_DRUG_MOLECULES_COLUMNS,
     OT_DRUGS_COLUMNS,
     OT_TARGETS_COLUMNS,
+    enrich_drug_molecules_with_warnings,
     fetch_dataset,
     list_parts,
+    normalize_drug_phase_history_df,
 )
 
 
@@ -214,9 +216,10 @@ def test_drug_molecules_dataset_columns_are_present() -> None:
     part = _parquet_bytes(
         pl.DataFrame(
             {
-                "id": ["CHEMBL1201631"],
-                "name": ["insulin human"],
-                "drugType": ["Protein"],
+                "id": ["CHEMBL1201631", "CHEMBL999", "CHEMBL999_SALT"],
+                "name": ["insulin human", "withdrawn drug", "withdrawn drug tosylate"],
+                "drugType": ["Protein", "Small molecule", "Small molecule"],
+                "parentId": [None, None, "CHEMBL999"],
             }
         )
     )
@@ -231,10 +234,53 @@ def test_drug_molecules_dataset_columns_are_present() -> None:
     with httpx.Client(transport=transport) as client:
         df = fetch_dataset(client, "drug_molecule", OT_DRUG_MOLECULES_COLUMNS)
 
-    assert df.item(0, "id") == "CHEMBL1201631"
-    assert df.item(0, "name") == "insulin human"
-    assert df.item(0, "drugType") == "Protein"
     assert set(df.columns) == set(OT_DRUG_MOLECULES_COLUMNS)
+
+    warnings = pl.DataFrame(
+        {
+            "chemblIds": [["CHEMBL1201631"], ["CHEMBL999"]],
+            "warningType": ["Black Box Warning", "Withdrawn"],
+        }
+    )
+    enriched = enrich_drug_molecules_with_warnings(df, warnings).sort("id")
+    assert set(enriched.columns) == {
+        "id",
+        "name",
+        "drugType",
+        "hasBeenWithdrawn",
+        "blackBoxWarning",
+    }
+    assert enriched.item(0, "id") == "CHEMBL1201631"
+    assert enriched.item(0, "hasBeenWithdrawn") is False
+    assert enriched.item(0, "blackBoxWarning") is True
+    assert enriched.item(1, "id") == "CHEMBL999"
+    assert enriched.item(1, "hasBeenWithdrawn") is True
+    assert enriched.item(1, "blackBoxWarning") is False
+    # 1. Verify salt form inherits withdrawal flag from parentId.
+    assert enriched.item(2, "id") == "CHEMBL999_SALT"
+    assert enriched.item(2, "hasBeenWithdrawn") is True
+    assert enriched.item(2, "blackBoxWarning") is False
+
+
+def test_normalize_drug_phase_history_tags_schema_epoch_across_releases() -> None:
+    df_2503 = normalize_drug_phase_history_df(
+        pl.DataFrame({"drugId": ["CHEMBL1"], "targetId": ["ENSG1"], "phase": [2.0]}),
+        "25.03",
+    )
+    df_2509 = normalize_drug_phase_history_df(
+        pl.DataFrame({"drugId": ["CHEMBL1"], "targetId": ["ENSG1"], "phase": [3.0]}),
+        "25.09",
+    )
+    df_2603 = normalize_drug_phase_history_df(
+        pl.DataFrame(
+            {"drugId": ["CHEMBL1"], "targetId": ["ENSG1"], "maxClinicalStage": ["PHASE_3"]}
+        ),
+        "26.03",
+    )
+    assert df_2503.item(0, "schema_epoch") == "known_drug"
+    assert df_2509.item(0, "schema_epoch") == "known_drug"
+    assert df_2603.item(0, "schema_epoch") == "clinical_target"
+    assert df_2603.item(0, "max_phase") == 3
 
 
 def test_drugs_dataset_columns_are_present() -> None:

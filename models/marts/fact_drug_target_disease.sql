@@ -27,7 +27,20 @@ drugs_exploded AS (
     SELECT
         chembl_id,
         ensembl_gene_id,
-        UNNEST(disease_ids).diseaseId AS efo_id
+        UNNEST(disease_ids).diseaseId AS efo_id,
+        CASE max_clinical_stage_raw
+            WHEN 'APPROVAL'      THEN 4
+            WHEN 'PHASE_3'       THEN 3
+            WHEN 'PHASE_2_3'     THEN 2
+            WHEN 'PHASE_2'       THEN 2
+            WHEN 'PHASE_1_2'     THEN 1
+            WHEN 'PHASE_1'       THEN 1
+            WHEN 'EARLY_PHASE_1' THEN 0
+            WHEN 'IND'           THEN 0
+            WHEN 'PREAPPROVAL'   THEN 0
+            WHEN 'PRECLINICAL'   THEN 0
+            WHEN 'UNKNOWN'       THEN NULL
+        END AS target_max_phase
     FROM {{ ref('stg_ot_drugs') }}
     WHERE disease_ids IS NOT NULL
 ),
@@ -36,6 +49,7 @@ joined AS (
         de.chembl_id,
         t.uniprot_accession,
         de.efo_id,
+        CAST(MAX(de.target_max_phase) AS SMALLINT)            AS target_max_phase,
         ARG_MIN(m.mechanism_of_action, m.mechanism_of_action) AS mechanism_of_action,
         ARG_MIN(m.action_type, m.action_type)                 AS action_type
     FROM drugs_exploded de
@@ -55,6 +69,7 @@ SELECT
     chembl_id,
     uniprot_accession,
     efo_id,
+    target_max_phase,
     mechanism_of_action,
     action_type
 FROM joined

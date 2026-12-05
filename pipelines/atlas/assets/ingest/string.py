@@ -32,6 +32,10 @@ ALIASES_URL = (
 LINKS_URL = (
     f"{_DL_BASE}/protein.links.v{STRING_VERSION}/{_SPECIES}.protein.links.v{STRING_VERSION}.txt.gz"
 )
+PHYSICAL_LINKS_URL = (
+    f"{_DL_BASE}/protein.physical.links.v{STRING_VERSION}/"
+    f"{_SPECIES}.protein.physical.links.v{STRING_VERSION}.txt.gz"
+)
 SCORE_THRESHOLD = 700
 R2_KEY = f"string/v{STRING_VERSION}/string_interactions.parquet"
 
@@ -39,6 +43,8 @@ RAW_SCHEMA: dict[str, pl.DataType] = {
     "uniprot_a": pl.String(),
     "uniprot_b": pl.String(),
     "combined_score": pl.Int32(),
+    "physical_score": pl.Int32(),
+    "is_physical_interaction": pl.Boolean(),
 }
 
 
@@ -133,18 +139,15 @@ def fetch_aliases(client: httpx.Client) -> dict[str, str]:
     return resolve_string_ids(rows)
 
 
-def stream_interactions(client: httpx.Client, id_map: dict[str, str]) -> pl.DataFrame:
-    """Stream the STRING links file and return resolved, filtered interactions.
-
-    Resolves both ENSP endpoints to UniProt accessions via ``id_map``. Rows
-    where either endpoint has no mapping are silently dropped (unmapped proteins
-    are not in Swiss-Prot and are out of scope for the atlas).
-    """
-    rows: list[tuple[str, str, int]] = []
-    unmapped = 0
+def stream_physical_scores(
+    client: httpx.Client, id_map: dict[str, str]
+) -> dict[tuple[str, str], int]:
+    """Stream STRING physical links into a canonical unordered UniProt pair score map."""
+    # 1. Stream physical interactions and keep max physical score per canonical pair.
+    scores: dict[tuple[str, str], int] = {}
     with client.stream(
         "GET",
-        LINKS_URL,
+        PHYSICAL_LINKS_URL,
         follow_redirects=True,
         timeout=300.0,
         headers={"Accept-Encoding": "identity"},
@@ -152,7 +155,7 @@ def stream_interactions(client: httpx.Client, id_map: dict[str, str]) -> pl.Data
         response.raise_for_status()
         raw = IterBytesIO(response.iter_bytes(chunk_size=65536))
         with gzip.open(io.BufferedReader(raw)) as gz:  # pyright: ignore[reportArgumentType]
-            next(gz)  # skip header: "protein1 protein2 combined_score"
+            next(gz)
             for line in gz:
                 parts = line.decode().split()
                 if len(parts) < 3:
@@ -163,7 +166,53 @@ def stream_interactions(client: httpx.Client, id_map: dict[str, str]) -> pl.Data
                 ua = id_map.get(parts[0])
                 ub = id_map.get(parts[1])
                 if ua and ub:
-                    rows.append((ua, ub, score))
+                    pair = (ua, ub) if ua <= ub else (ub, ua)
+                    prev = scores.get(pair)
+                    if prev is None or score > prev:
+                        scores[pair] = score
+    return scores
+
+
+def stream_interactions(
+    client: httpx.Client,
+    id_map: dict[str, str],
+    physical_scores: dict[tuple[str, str], int] | None = None,
+) -> pl.DataFrame:
+    """Stream the STRING links file and return resolved, filtered interactions.
+
+    Resolves both ENSP endpoints to UniProt accessions via ``id_map``. Rows
+    where either endpoint has no mapping are silently dropped (unmapped proteins
+    are not in Swiss-Prot and are out of scope for the atlas).
+    """
+    phys_lookup = physical_scores or {}
+    rows: list[tuple[str, str, int, int | None, bool]] = []
+    unmapped = 0
+    # 1. Stream functional STRING links and enrich matching edges with physical scores.
+    with client.stream(
+        "GET",
+        LINKS_URL,
+        follow_redirects=True,
+        timeout=300.0,
+        headers={"Accept-Encoding": "identity"},
+    ) as response:
+        response.raise_for_status()
+        raw = IterBytesIO(response.iter_bytes(chunk_size=65536))
+        with gzip.open(io.BufferedReader(raw)) as gz:  # pyright: ignore[reportArgumentType]
+            next(gz)
+            for line in gz:
+                parts = line.decode().split()
+                if len(parts) < 3:
+                    continue
+                score = int(parts[2])
+                if score < SCORE_THRESHOLD:
+                    continue
+                ua = id_map.get(parts[0])
+                ub = id_map.get(parts[1])
+                if ua and ub:
+                    pair = (ua, ub) if ua <= ub else (ub, ua)
+                    phys_score = phys_lookup.get(pair)
+                    is_physical = phys_score is not None and phys_score >= SCORE_THRESHOLD
+                    rows.append((ua, ub, score, phys_score, is_physical))
                 else:
                     unmapped += 1
 
@@ -175,6 +224,8 @@ def stream_interactions(client: httpx.Client, id_map: dict[str, str]) -> pl.Data
             "uniprot_a": [r[0] for r in rows],
             "uniprot_b": [r[1] for r in rows],
             "combined_score": [r[2] for r in rows],
+            "physical_score": [r[3] for r in rows],
+            "is_physical_interaction": [r[4] for r in rows],
         },
         schema=RAW_SCHEMA,
     )
@@ -186,8 +237,8 @@ def string_interactions_raw(
 ) -> MaterializeResult[Any]:
     """Human protein-protein interactions from STRING-DB, resolved to UniProt.
 
-    Produces: Iceberg table of (uniprot_a, uniprot_b, combined_score) triplets with
-              combined_score >= 700 and both endpoints mapped to UniProt accessions.
+    Produces: Iceberg table of (uniprot_a, uniprot_b, combined_score, physical_score,
+              is_physical_interaction) rows with combined_score >= 700.
     Depends on: STRING-DB bulk download files v12.0 and the Iceberg resource.
     Lands at: ``bronze.string`` in R2 Data Catalog (``atlas-bronze-iceberg``).
     """
@@ -196,8 +247,16 @@ def string_interactions_raw(
         id_map = fetch_aliases(client)
         context.log.info("STRING aliases loaded: %d ENSP -> UniProt mappings", len(id_map))
 
+        logger.info("Streaming STRING physical interactions (%s)...", PHYSICAL_LINKS_URL)
+        physical_scores = stream_physical_scores(client, id_map)
+        context.log.info(
+            "STRING physical pairs loaded (score >= %d): %d",
+            SCORE_THRESHOLD,
+            len(physical_scores),
+        )
+
         logger.info("Streaming STRING interactions (%s)...", LINKS_URL)
-        df = stream_interactions(client, id_map)
+        df = stream_interactions(client, id_map, physical_scores=physical_scores)
 
     # 1. Commit the resolved STRING interactions snapshot to Bronze Iceberg.
     snapshot_id = iceberg.write_table(df, "string", release=STRING_VERSION)

@@ -1,8 +1,9 @@
 {{ config(materialized='table') }}
 
 -- Protein dimension: one row per reviewed human protein.
--- Phase 2 enriches every protein with ChEMBL target ID, gnomAD v4 constraint,
--- Open Targets tractability & safety flags, and HPA quantitative Tau specificity.
+-- Enriches every protein with ChEMBL target ID, gnomAD v4 constraint, tiered Open Targets
+-- modality tractability and safety flags, HPA quantitative Tau specificity (with >= 1.0 nTPM
+-- detection floor and vital-organ flagging), coarse subcellular compartment, and PDB count.
 
 WITH uniprot AS (
     SELECT * FROM {{ ref('stg_uniprot') }}
@@ -29,6 +30,10 @@ ot_targets_map AS (
     SELECT
         ensembl_gene_id,
         uniprot_accession,
+        sm_tractability_tier,
+        ab_tractability_tier,
+        has_protac_tractability,
+        has_other_clinical_modality,
         is_druggable_sm,
         is_druggable_ab,
         has_safety_liability
@@ -38,9 +43,29 @@ ot_targets_map AS (
 ot_protein_flags AS (
     SELECT
         uniprot_accession,
-        BOOL_OR(is_druggable_sm)      AS is_druggable_sm,
-        BOOL_OR(is_druggable_ab)      AS is_druggable_ab,
-        BOOL_OR(has_safety_liability) AS has_safety_liability
+        ARG_MIN(
+            sm_tractability_tier,
+            CASE sm_tractability_tier
+                WHEN 'Clinical Precedence'  THEN 1
+                WHEN 'Discovery Precedence' THEN 2
+                WHEN 'Predicted Tractable'  THEN 3
+                ELSE 4
+            END
+        )                                AS sm_tractability_tier,
+        ARG_MIN(
+            ab_tractability_tier,
+            CASE ab_tractability_tier
+                WHEN 'Clinical Precedence'                  THEN 1
+                WHEN 'Predicted High-Conf Surface/Secreted' THEN 2
+                WHEN 'Predicted Med/Low-Conf'               THEN 3
+                ELSE 4
+            END
+        )                                AS ab_tractability_tier,
+        BOOL_OR(has_protac_tractability) AS has_protac_tractability,
+        BOOL_OR(has_other_clinical_modality) AS has_other_clinical_modality,
+        BOOL_OR(is_druggable_sm)         AS is_druggable_sm,
+        BOOL_OR(is_druggable_ab)         AS is_druggable_ab,
+        BOOL_OR(has_safety_liability)    AS has_safety_liability
     FROM ot_targets_map
     GROUP BY uniprot_accession
 ),
@@ -79,12 +104,16 @@ tissue_log AS (
 tissue_summary AS (
     SELECT
         uniprot_accession,
+        CAST(MAX(ntpm) AS DOUBLE) AS max_tissue_ntpm,
         CASE
-            WHEN MAX(max_log2) > 0 AND MAX(n_tissues) > 1
+            WHEN MAX(ntpm) >= 1.0 AND MAX(max_log2) > 0 AND MAX(n_tissues) > 1
             THEN CAST(SUM(1.0 - (log2_ntpm / max_log2)) / (MAX(n_tissues) - 1) AS DOUBLE)
             ELSE NULL
         END AS tissue_specificity_tau,
-        ARG_MIN(tissue_name, tissue_rank) AS top_tissue
+        CASE
+            WHEN MAX(ntpm) >= 1.0 THEN ARG_MIN(tissue_name, tissue_rank)
+            ELSE NULL
+        END AS top_tissue
     FROM tissue_log
     GROUP BY uniprot_accession
 ),
@@ -118,26 +147,59 @@ SELECT
     u.ensembl_gene_id,
     u.string_protein_id,
     ct.chembl_target_id,
+    CAST(u.pdb_count AS INTEGER)                                                             AS pdb_count,
+    (u.pdb_count > 0)                                                                        AS has_experimental_structure,
     gn.loeuf_score,
     gn.pli_score,
     gn.mis_z_score,
+    COALESCE(ot.sm_tractability_tier, 'None')                                                AS sm_tractability_tier,
+    COALESCE(ot.ab_tractability_tier, 'None')                                                AS ab_tractability_tier,
+    COALESCE(ot.has_protac_tractability, FALSE)                                              AS has_protac_tractability,
+    COALESCE(ot.has_other_clinical_modality, FALSE)                                          AS has_other_clinical_modality,
     COALESCE(ot.is_druggable_sm, FALSE)                                                      AS is_druggable_sm,
     COALESCE(ot.is_druggable_ab, FALSE)                                                      AS is_druggable_ab,
     COALESCE(ot.has_safety_liability, FALSE)                                                 AS has_safety_liability,
+    ts.max_tissue_ntpm,
     ts.tissue_specificity_tau,
     ts.top_tissue,
+    COALESCE(
+        ts.top_tissue IN (
+            'heart muscle', 'liver', 'kidney', 'bone marrow',
+            'brain', 'cerebral cortex', 'cerebellum', 'hippocampal formation',
+            'basal ganglia', 'amygdala', 'thalamus', 'hypothalamus',
+            'midbrain', 'pons', 'medulla oblongata', 'spinal cord',
+            'choroid plexus', 'white matter'
+        ),
+        FALSE
+    )                                                                                        AS is_vital_organ_top_tissue,
     h.rna_tissue_specificity                                                                 AS tissue_specificity,
     h.rna_tissue_distribution                                                                AS tissue_distribution,
     h.protein_class,
     h.subcellular_location,
+    CASE
+        WHEN h.subcellular_location ILIKE '%Plasma membrane%'
+            THEN 'Plasma membrane'
+        WHEN h.protein_class ILIKE '%Predicted secreted proteins%'
+          OR h.subcellular_location ILIKE '%Secreted%'
+            THEN 'Secreted'
+        WHEN h.subcellular_location ILIKE '%Nucleoplasm%'
+          OR h.subcellular_location ILIKE '%Nucleoli%'
+          OR h.subcellular_location ILIKE '%Nuclear%'
+            THEN 'Nuclear'
+        WHEN h.subcellular_location IS NOT NULL AND TRIM(h.subcellular_location) <> ''
+            THEN 'Intracellular'
+        WHEN h.protein_class ILIKE '%Predicted membrane proteins%'
+            THEN 'Membrane (unlocalized)'
+        ELSE 'Unknown'
+    END                                                                                      AS subcellular_compartment,
     COALESCE(fam.family_group, 'Unclassified')                                               AS family_group,
     CURRENT_TIMESTAMP                                                                        AS updated_at
 FROM uniprot u
-LEFT JOIN hpa h              ON u.uniprot_accession = h.uniprot_accession
-LEFT JOIN editorial          ON u.uniprot_accession = editorial.uniprot_accession
-LEFT JOIN llm                ON u.uniprot_accession = llm.uniprot_accession
-LEFT JOIN chembl_t ct        ON u.uniprot_accession = ct.uniprot_accession
+LEFT JOIN hpa h               ON u.uniprot_accession = h.uniprot_accession
+LEFT JOIN editorial           ON u.uniprot_accession = editorial.uniprot_accession
+LEFT JOIN llm                 ON u.uniprot_accession = llm.uniprot_accession
+LEFT JOIN chembl_t ct         ON u.uniprot_accession = ct.uniprot_accession
 LEFT JOIN ot_protein_flags ot ON u.uniprot_accession = ot.uniprot_accession
-LEFT JOIN gnomad_protein gn  ON u.uniprot_accession = gn.uniprot_accession
-LEFT JOIN tissue_summary ts  ON u.uniprot_accession = ts.uniprot_accession
-LEFT JOIN family fam         ON u.uniprot_accession = fam.uniprot_accession
+LEFT JOIN gnomad_protein gn   ON u.uniprot_accession = gn.uniprot_accession
+LEFT JOIN tissue_summary ts   ON u.uniprot_accession = ts.uniprot_accession
+LEFT JOIN family fam          ON u.uniprot_accession = fam.uniprot_accession

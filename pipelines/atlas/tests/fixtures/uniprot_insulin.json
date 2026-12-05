@@ -49,6 +49,16 @@
         { "key": "ProteinId", "value": "ENSP00000250971" },
         { "key": "GeneId", "value": "ENSG00000254647" }
       ]
+    },
+    {
+      "database": "PDB",
+      "id": "1MSO",
+      "properties": [{ "key": "Method", "value": "X-ray" }]
+    },
+    {
+      "database": "PDB",
+      "id": "3I40",
+      "properties": [{ "key": "Method", "value": "X-ray" }]
     }
   ]
 }

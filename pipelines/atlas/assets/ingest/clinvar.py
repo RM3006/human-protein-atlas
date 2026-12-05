@@ -226,15 +226,22 @@ def parse_clinvar_lines(
     i_asm = col_idx["Assembly"]
     i_rev = col_idx["ReviewStatus"]
     i_vid = col_idx["VariationID"]
+    i_origin = col_idx.get("OriginSimple")
 
     rows: list[dict[str, Any]] = []
-    # 2. Stream-filter to GRCh38 missense SNVs with Pathogenic or Benign labels.
+    # 2. Stream-filter to germline GRCh38 missense SNVs with Pathogenic or Benign labels.
     for record in reader:
         if len(record) <= i_vid:
             continue
         if record[i_asm] != "GRCh38":
             continue
         if record[i_type] != "single nucleotide variant":
+            continue
+        if (
+            i_origin is not None
+            and len(record) > i_origin
+            and record[i_origin].strip().lower() == "somatic"
+        ):
             continue
 
         label = normalize_clinical_label(record[i_sig])

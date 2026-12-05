@@ -34,6 +34,7 @@ write(
             "pfam_ids": pl.List(pl.String),
             "ensembl_gene_ids": pl.List(pl.String),
             "string_ids": pl.List(pl.String),
+            "pdb_count": pl.Int32,
         }
     ),
     "uniprot/v2026_01/uniprot_human_reviewed_raw.parquet",
@@ -46,6 +47,8 @@ write(
             "uniprot_a": pl.String,
             "uniprot_b": pl.String,
             "combined_score": pl.Int32,
+            "physical_score": pl.Int32,
+            "is_physical_interaction": pl.Boolean,
         }
     ),
     "string/v12.0/string_interactions.parquet",
@@ -104,6 +107,8 @@ write(
             "reactome_id": pl.String,
             "pathway_name": pl.String,
             "evidence_code": pl.String,
+            "top_level_reactome_id": pl.String,
+            "top_level_pathway_name": pl.String,
         }
     ),
     "reactome/reactome_pathways.parquet",
@@ -152,6 +157,8 @@ write(
             "uniprot_accession": pl.String,
             "chembl_target_id": pl.String,
             "standard_type": pl.String,
+            "assay_type": pl.String,
+            "confidence_score": pl.Int16,
             "pchembl_value": pl.Float64,
             "standard_value": pl.Float64,
             "standard_units": pl.String,
@@ -208,7 +215,29 @@ write(
             "tractability": pl.List(
                 pl.Struct({"modality": pl.String, "id": pl.String, "value": pl.Boolean})
             ),
-            "safetyLiabilities": pl.List(pl.Struct({"event": pl.String})),
+            "safetyLiabilities": pl.List(
+                pl.Struct(
+                    {
+                        "event": pl.String,
+                        "eventId": pl.String,
+                        "effects": pl.List(
+                            pl.Struct({"direction": pl.String, "dosing": pl.String})
+                        ),
+                        "biosamples": pl.List(
+                            pl.Struct(
+                                {
+                                    "tissueLabel": pl.String,
+                                    "tissueId": pl.String,
+                                    "cellLabel": pl.String,
+                                    "cellFormat": pl.String,
+                                    "cellId": pl.String,
+                                }
+                            )
+                        ),
+                        "datasource": pl.String,
+                    }
+                )
+            ),
         }
     ),
     "opentargets/v26.03/ot_targets.parquet",
@@ -232,6 +261,8 @@ write(
             "id": pl.String,
             "name": pl.String,
             "drugType": pl.String,
+            "hasBeenWithdrawn": pl.Boolean,
+            "blackBoxWarning": pl.Boolean,
         }
     ),
     "opentargets/v26.03/ot_drug_molecules.parquet",
@@ -265,6 +296,7 @@ write(
     pl.DataFrame(
         schema={
             "release_version": pl.String,
+            "schema_epoch": pl.String,
             "drugId": pl.String,
             "targetId": pl.String,
             "max_phase": pl.Int16,
@@ -318,6 +350,7 @@ write(
             "uniprot_accession": pl.String,
             "umap_x": pl.Float32,
             "umap_y": pl.Float32,
+            "was_truncated": pl.Boolean,
         }
     ),
     "ml/fact_embedding.parquet",

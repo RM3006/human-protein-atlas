@@ -42,7 +42,9 @@ molecules AS (
 SELECT
     d.chembl_id,
     m.drug_name,
-    CAST(d.max_phase AS SMALLINT) AS max_phase,
-    m.modality
+    CAST(d.max_phase AS SMALLINT)             AS max_phase,
+    m.modality,
+    COALESCE(m.has_been_withdrawn, FALSE)     AS has_been_withdrawn,
+    COALESCE(m.has_black_box_warning, FALSE)  AS has_black_box_warning
 FROM drugs_agg d
 LEFT JOIN molecules m ON d.chembl_id = m.chembl_id

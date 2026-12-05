@@ -9,6 +9,7 @@ GPU function, and persists scores to Bronze Iceberg and MotherDuck
 
 # 1. Omit 'from __future__ import annotations' to preserve Dagster runtime type hints.
 
+import hashlib
 import os
 import tempfile
 from datetime import UTC, datetime
@@ -62,6 +63,21 @@ def chunk_records(items: list[dict[str, Any]], size: int) -> list[list[dict[str,
     return [items[i : i + size] for i in range(0, len(items), size)]
 
 
+def _variant_hash_series(df: pl.DataFrame) -> pl.Series:
+    """Compute deterministic SHA-256 hex digest per variant for unbiased ordering."""
+    hashes = [
+        hashlib.sha256(f"{acc}:{pos}:{ref}:{alt}".encode()).hexdigest()
+        for acc, pos, ref, alt in zip(
+            df["uniprot_accession"].to_list(),
+            df["protein_pos"].to_list(),
+            df["ref_aa"].to_list(),
+            df["alt_aa"].to_list(),
+            strict=True,
+        )
+    ]
+    return pl.Series("_variant_hash", hashes, dtype=pl.String())
+
+
 def select_stratified_variant_cohort(
     df: pl.DataFrame,
     *,
@@ -69,12 +85,14 @@ def select_stratified_variant_cohort(
     min_review_stars: int = 1,
     max_per_gene_tier1: int = 250,
 ) -> pl.DataFrame:
-    """Select a deterministic, stratified ClinVar missense cohort for ESM-2 scoring.
+    """Select a deterministic, unbiased stratified ClinVar missense cohort for ESM-2 scoring.
 
     Prioritizes:
     1. Balanced per-gene benchmark genes containing both pathogenic and benign
-       variants (min 5 of each, capped at ``max_per_gene_tier1`` per gene).
-    2. Remaining high-confidence variants sorted by ``review_stars DESC``.
+       variants (min 5 of each, capped at ``max_per_gene_tier1`` per gene via
+       SHA-256 hash order across the full protein sequence).
+    2. Remaining high-confidence variants ordered by ``review_stars DESC`` and
+       per-variant SHA-256 hash (eliminating alphabetical accession truncation).
     """
     filtered = df.filter(pl.col("review_stars") >= min_review_stars)
     if filtered.is_empty() or limit <= 0:
@@ -82,8 +100,11 @@ def select_stratified_variant_cohort(
     if filtered.height <= limit:
         return filtered.sort(["uniprot_accession", "protein_pos", "alt_aa"])
 
-    # 1. Identify genes with >= 5 pathogenic and >= 5 benign variants for per-gene AUROC.
-    gene_counts = filtered.group_by("uniprot_accession").agg(
+    # 1. Attach deterministic per-variant hash keys to avoid positional or alphabetical bias.
+    hashed = filtered.with_columns(_variant_hash_series(filtered))
+
+    # 2. Identify genes with >= 5 pathogenic and >= 5 benign variants for per-gene AUROC.
+    gene_counts = hashed.group_by("uniprot_accession").agg(
         (pl.col("clinical_label") == "pathogenic").sum().alias("n_path"),
         (pl.col("clinical_label") == "benign").sum().alias("n_ben"),
     )
@@ -91,12 +112,12 @@ def select_stratified_variant_cohort(
         "uniprot_accession"
     )
 
-    # 2. Rank variants within balanced genes alternating classes so caps stay balanced.
+    # 3. Sample uniformly across protein positions within balanced genes via hash order.
     tier1_pool = (
-        filtered.join(balanced_genes, on="uniprot_accession", how="inner")
+        hashed.join(balanced_genes, on="uniprot_accession", how="inner")
         .sort(
-            ["uniprot_accession", "review_stars", "protein_pos", "alt_aa"],
-            descending=[False, True, False, False],
+            ["uniprot_accession", "review_stars", "_variant_hash"],
+            descending=[False, True, False],
         )
         .with_columns(
             pl.int_range(pl.len())
@@ -110,27 +131,30 @@ def select_stratified_variant_cohort(
     if tier1_pool.height >= limit:
         return (
             tier1_pool.sort(
-                ["review_stars", "uniprot_accession", "protein_pos", "alt_aa"],
-                descending=[True, False, False, False],
+                ["review_stars", "_variant_hash"],
+                descending=[True, False],
             )
             .head(limit)
+            .drop("_variant_hash")
             .sort(["uniprot_accession", "protein_pos", "alt_aa"])
         )
 
-    # 3. Fill remaining budget with highest-star variants outside tier 1.
+    # 4. Fill remaining budget with highest-star variants ordered by hash across all genes.
     remaining_budget = limit - tier1_pool.height
     key_cols = ["uniprot_accession", "protein_pos", "ref_aa", "alt_aa"]
     tier2_pool = (
-        filtered.join(tier1_pool.select(key_cols), on=key_cols, how="anti")
+        hashed.join(tier1_pool.select(key_cols), on=key_cols, how="anti")
         .sort(
-            ["review_stars", "uniprot_accession", "protein_pos", "alt_aa"],
-            descending=[True, False, False, False],
+            ["review_stars", "_variant_hash"],
+            descending=[True, False],
         )
         .head(remaining_budget)
     )
 
-    return pl.concat([tier1_pool, tier2_pool], how="vertical").sort(
-        ["uniprot_accession", "protein_pos", "alt_aa"]
+    return (
+        pl.concat([tier1_pool, tier2_pool], how="vertical")
+        .drop("_variant_hash")
+        .sort(["uniprot_accession", "protein_pos", "alt_aa"])
     )
 
 

@@ -30,8 +30,10 @@ drug_summary AS (
 top_pathway AS (
     SELECT
         uniprot_accession,
-        ARG_MIN(pathway_name, reactome_id) AS top_pathway_name
+        ARG_MIN(top_level_pathway_name, top_level_reactome_id) AS top_pathway_name
     FROM {{ ref('fact_pathway_membership') }}
+    WHERE top_level_pathway_name IS NOT NULL
+      AND top_level_reactome_id IS NOT NULL
     GROUP BY uniprot_accession
 )
 
@@ -42,10 +44,18 @@ SELECT
     p.family_group,
     CAST(e.umap_x AS DOUBLE)                                AS umap_x,
     CAST(e.umap_y AS DOUBLE)                                AS umap_y,
+    COALESCE(e.was_truncated, FALSE)                        AS was_truncated,
+    p.pdb_count,
     p.loeuf_score,
     p.pli_score,
+    p.max_tissue_ntpm,
     p.tissue_specificity_tau,
     p.top_tissue,
+    p.subcellular_compartment,
+    p.sm_tractability_tier,
+    p.ab_tractability_tier,
+    p.has_protac_tractability,
+    p.has_other_clinical_modality,
     p.is_druggable_sm,
     p.is_druggable_ab,
     p.has_safety_liability,

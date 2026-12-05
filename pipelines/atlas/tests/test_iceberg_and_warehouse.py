@@ -180,11 +180,22 @@ def test_export_table_to_parquet_sorts_and_hashes(tmp_path: Path) -> None:
 
     out_file = tmp_path / "dim_protein.parquet"
     stats = export_table_to_parquet(conn, "dim_protein", "uniprot_accession", out_file)
+
+    filtered_file = tmp_path / "dim_protein_filtered.parquet"
+    filtered_stats = export_table_to_parquet(
+        conn,
+        "dim_protein",
+        "uniprot_accession",
+        filtered_file,
+        where_sql="gene_symbol = 'INS'",
+    )
     conn.close()
 
     assert stats["rows"] == 2
     assert stats["key"] == "v2/dim_protein.parquet"
     assert len(stats["sha256"]) == 64
+    assert filtered_stats["rows"] == 1
+    assert pl.read_parquet(filtered_file)["uniprot_accession"].to_list() == ["P01308"]
 
     exported = pl.read_parquet(out_file)
     assert exported["uniprot_accession"].to_list() == ["P01308", "P04637"]
@@ -242,3 +253,5 @@ def test_unified_dag_is_acyclic_and_wired_through_stg_uniprot() -> None:
     )
     assert AssetKey("dim_protein") in export_parents
     assert AssetKey("protein_neighbors") in export_parents
+    assert AssetKey("fact_target_safety") in export_parents
+    assert AssetKey("mart_release_diff") in export_parents

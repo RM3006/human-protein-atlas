@@ -47,6 +47,8 @@ BIOACTIVITY_RAW_SCHEMA: dict[str, pl.DataType] = {
     "uniprot_accession": pl.String(),
     "chembl_target_id": pl.String(),
     "standard_type": pl.String(),
+    "assay_type": pl.String(),
+    "confidence_score": pl.Int16(),
     "pchembl_value": pl.Float64(),
     "standard_value": pl.Float64(),
     "standard_units": pl.String(),
@@ -58,6 +60,8 @@ SELECT
     cs.accession                       AS uniprot_accession,
     td.chembl_id                       AS chembl_target_id,
     act.standard_type                  AS standard_type,
+    a.assay_type                       AS assay_type,
+    CAST(a.confidence_score AS INT)    AS confidence_score,
     CAST(act.pchembl_value AS DOUBLE)  AS pchembl_value,
     CAST(act.standard_value AS DOUBLE) AS standard_value,
     act.standard_units                 AS standard_units
@@ -76,6 +80,12 @@ WHERE td.organism = 'Homo sapiens'
   AND td.target_type = 'SINGLE PROTEIN'
   AND act.pchembl_value IS NOT NULL
   AND cs.accession IS NOT NULL
+  AND act.standard_relation = '='
+  AND a.confidence_score >= 8
+  AND act.data_validity_comment IS NULL
+  AND COALESCE(act.potential_duplicate, 0) = 0
+  AND act.standard_type IN ('IC50', 'Ki', 'Kd', 'EC50')
+  AND a.assay_type IN ('B', 'F')
 """
 
 
@@ -128,6 +138,8 @@ def _filter_via_duckdb(db_path: Path) -> pl.DataFrame:
             CAST(cs.accession AS VARCHAR)      AS uniprot_accession,
             CAST(td.chembl_id AS VARCHAR)      AS chembl_target_id,
             CAST(act.standard_type AS VARCHAR) AS standard_type,
+            CAST(a.assay_type AS VARCHAR)      AS assay_type,
+            CAST(a.confidence_score AS SMALLINT) AS confidence_score,
             CAST(act.pchembl_value AS DOUBLE)  AS pchembl_value,
             CAST(act.standard_value AS DOUBLE) AS standard_value,
             CAST(act.standard_units AS VARCHAR) AS standard_units
@@ -146,6 +158,12 @@ def _filter_via_duckdb(db_path: Path) -> pl.DataFrame:
           AND td.target_type = 'SINGLE PROTEIN'
           AND act.pchembl_value IS NOT NULL
           AND cs.accession IS NOT NULL
+          AND act.standard_relation = '='
+          AND a.confidence_score >= 8
+          AND act.data_validity_comment IS NULL
+          AND COALESCE(act.potential_duplicate, 0) = 0
+          AND act.standard_type IN ('IC50', 'Ki', 'Kd', 'EC50')
+          AND a.assay_type IN ('B', 'F')
         """
         return conn.execute(query).pl().cast(BIOACTIVITY_RAW_SCHEMA)  # pyright: ignore[reportArgumentType]
     finally:

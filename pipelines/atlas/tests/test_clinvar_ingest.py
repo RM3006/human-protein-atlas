@@ -102,3 +102,26 @@ def test_parse_clinvar_lines_filters_and_resolves_tiers() -> None:
     assert by_vid[55501]["clinical_label"] == "benign"
     assert by_vid[55501]["review_stars"] == 1
     assert by_vid[55501]["mapping_source"] == "GeneID"
+
+
+def test_parse_clinvar_lines_excludes_somatic_only_variants() -> None:
+    tsv_lines = iter(
+        [
+            "#AlleleID\tType\tName\tGeneID\tGeneSymbol\tHGNC_ID\tClinicalSignificance\t"
+            "RS# (dbSNP)\tPhenotypeList\tAssembly\tReviewStatus\tVariationID\tOriginSimple",
+            "1001\tsingle nucleotide variant\tNM_000546.6(TP53):c.524G>A (p.Arg175His)\t"
+            "7157\tTP53\tHGNC:11998\tPathogenic\t28934578\tLi-Fraumeni syndrome\t"
+            "GRCh38\treviewed by expert panel\t12374\tgermline",
+            "1002\tsingle nucleotide variant\tNM_000546.6(TP53):c.743G>A (p.Arg248Gln)\t"
+            "7157\tTP53\tHGNC:11998\tPathogenic\t11540652\tSomatic tumor\t"
+            "GRCh38\treviewed by expert panel\t12375\tsomatic",
+        ]
+    )
+    df = parse_clinvar_lines(
+        tsv_lines,
+        refseq_map={"NM_000546": "P04637"},
+        gene_map={},
+        hgnc_map={},
+    )
+    assert df.height == 1
+    assert df.item(0, "variation_id") == 12374

@@ -5,7 +5,7 @@
         target_schema='snapshots',
         unique_key='protein_disease_key',
         strategy='check',
-        check_cols=['overall_score'],
+        check_cols=['score_bucket'],
         invalidate_hard_deletes=True,
     )
 }}
@@ -17,10 +17,11 @@ WITH targets AS (
 )
 
 SELECT
-    t.uniprot_accession || '::' || h.efo_id    AS protein_disease_key,
+    t.uniprot_accession || '::' || h.efo_id                       AS protein_disease_key,
     t.uniprot_accession,
     h.efo_id,
-    CAST(MAX(h.overall_score) AS DECIMAL(10, 6)) AS overall_score,
+    CAST(MAX(h.overall_score) AS DECIMAL(10, 6))                  AS overall_score,
+    CAST(ROUND(MAX(h.overall_score) * 20.0) / 20.0 AS DECIMAL(4, 2)) AS score_bucket,
     h.release_version
 FROM {{ ref('stg_ot_associations_history') }} h
 INNER JOIN targets t
