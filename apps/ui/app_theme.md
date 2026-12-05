@@ -1,62 +1,36 @@
-# UI Color Theme — `apps/ui/app.py`
+# UI Design System (Protein Atlas v2)
 
-The visual language is split into two non-overlapping layers: **editorial chrome** (structure, layout, typography) stays strictly monochrome; **semantic colors** are applied only to data values and are imported from `render.py`.
+The canonical, code-enforced design system lives in:
+- [apps/ui/theme.py](theme.py): frozen Apple cool-neutral chrome tokens, 1-meaning-per-hue semantic colors, spacing/radii constants, Plotly editorial layout helper, and `< 30`-line global CSS.
+- [apps/ui/.streamlit/config.toml](.streamlit/config.toml): native Streamlit theme tokens kept in 1:1 parity with `theme.py`.
+- [apps/ui/components/primitives.py](components/primitives.py): reusable UI building blocks (`page_header`, `section_eyebrow`, `kpi_strip`, `status_badge`, `disclosure_note`, `tour_ribbon`, `empty_state`, `fmt_value`).
+- [.agents/rules/ui-design.md](../../.agents/rules/ui-design.md): concise agent contract covering all 7 locked design decisions.
+- [apps/ui/tests/test_design_system.py](tests/test_design_system.py): automated CI checks verifying token parity, WCAG AA contrast, chart grammar, HTML containment, and anti-slop bans.
 
----
+## Chrome Palette (Apple Cool-Neutral, Light-Only)
 
-## Layer 1 — Editorial Chrome (monochrome)
-
-These four values carry every structural element: backgrounds, borders, dividers, labels, body text, and interactive controls.
-
-| Role | HEX | RGB |
+| Token | Hex | Role |
 |---|---|---|
-| Canvas / card / sidebar background | `#ffffff` | `rgb(255, 255, 255)` |
-| Borders, dividers, progress-bar track, dropdown frame, list rules | `#e6e6e6` | `rgb(230, 230, 230)` |
-| Muted labels, captions, metric labels, tab text (inactive), secondary text | `#888888` | `rgb(136, 136, 136)` |
-| Primary ink — headings, body text, metric values, active tab underline, primary button fill | `#111111` | `rgb(17, 17, 17)` |
+| `canvas_bg` | `#FFFFFF` | Page canvas |
+| `surface_bg` | `#F5F5F7` | Tonal cards, filter bar, table headers |
+| `hover_bg` | `#E8E8ED` | Interactive hover fill |
+| `border_subtle` | `#D2D2D7` | Internal dividers, table rules, chart gridlines |
+| `border_strong` / `ink_secondary` | `#515154` | Active outlines, axis spines, secondary labels |
+| `ink_primary` / `accent_primary` | `#1D1D1F` | Headings, body copy, KPI values, active controls |
+| `accent_hover` | `#3A3A3D` | Primary button hover |
+| `ink_muted` | `#6E6E73` | Captions, `UPPERCASE` `11px` eyebrows, axis ticks |
+| `tour_bg` / `tour_ink` / `tour_muted` | `#111111` / `#FFFFFF` / `#D2D2D7` | Inverted ribbon reserved strictly for the Guided Tour |
+| `disclosure_bg` / `disclosure_accent` | `#F5F5F7` / `#515154` | Quiet tonal scientific caveats (`2px` left rule) |
 
-### Derived / one-off chrome shades
+## Semantic Data Colors (1 Meaning Per Hue)
 
-| Role | HEX | RGB |
-|---|---|---|
-| Family-group pill background; primary button hover state | `#333333` | `rgb(51, 51, 51)` |
-| Secondary button hover background (very light tint over white) | `#f5f5f5` | `rgb(245, 245, 245)` |
-| Composition category-legend text (slightly softer than `#888888`) | `#555555` | `rgb(85, 85, 85)` |
-| Button hover shorthand (equivalent to `#111111`) | `#000` | `rgb(0, 0, 0)` |
-| Neighbor-ring fill in atlas scatter (fully transparent) | `rgba(0,0,0,0)` | transparent |
-| Neighbor-ring stroke in atlas scatter | `#000000` | `rgb(0, 0, 0)` |
+| Hue / Ramp | Exclusive Meaning |
+|---|---|
+| Monochrome (`#1D1D1F` -> `#AEAEB2`) | Magnitude, HPA `nTPM`, ROC/PR, `Tau`, 8-Channel Evidence causal weight |
+| Slate Blue (`#3A5A78`) | Protein identity and STRING partners only |
+| Crimson (`#A8333F`, badge `#FDECEC`/`#9E1F2B`) | Disease, pathology, ClinVar Pathogenic, `withdrawn`/`black-box` alerts, `LOEUF` risk |
+| Emerald (`#2F7A52`, tints `#6AA684`/`#B2D4C0`, badge `#EAF5EE`/`#1F6340`) | Drug, ChEMBL clinical compounds, `known_drug`, ordered Tractability tiers |
+| Amber (`#FEF5E7` / `#8F5B00`) | Caution pills only (`is_vital_organ_top_tissue`, `was_truncated`) |
+| Neutral Gray (`#C7C7CC`) | `NULL` / Missing / `None` only |
 
----
-
-## Layer 2 — Tour Chrome (warm tint)
-
-The guided-tour card uses a warm palette to visually distinguish tutorial chrome from the neutral protein-data chrome above. No other element uses these colors.
-
-| Role | HEX | RGB |
-|---|---|---|
-| Tour card background | `#fdf6e3` | `rgb(253, 246, 227)` |
-| Tour card border | `#ecdfb8` | `rgb(236, 223, 184)` |
-| Tour nav button text (Back / Next / Finish / Exit) | `#8a6d1f` | `rgb(138, 109, 31)` |
-| Tour nav button text — hover state | `#a3821f` | `rgb(163, 130, 31)` |
-
----
-
-## Layer 3 — Semantic Colors (defined in `render.py`)
-
-These are **not** defined in `app.py`; they are imported as `render.PROTEIN_COLOR`, `render.DISEASE_COLOR`, `render.DRUG_COLOR`, and used only on data values — never on chrome elements.
-
-| Semantic role | Constant | Applied to |
-|---|---|---|
-| Protein / interaction partner | `render.PROTEIN_COLOR` (slate-blue) | Interactome partner nodes, partner-table confidence bar, gene-symbol eyebrow text |
-| Disease / pathology | `render.DISEASE_COLOR` (crimson) | Disease nodes in graph, disease evidence bar fill, drug pill border |
-| Drug / therapeutic | `render.DRUG_COLOR` (emerald) | Drug nodes in graph, drug pill border and phase label |
-| Strength scale (grey → violet) | `render.strength_color(t)` | All spoke lines in the interactome graph (shared scale across entity types) |
-| Amino acid category palette | `render.category_color(cat)` | Stacked category bar and per-row composition bars (5-color side-chain palette, scoped to the composition tab) |
-
----
-
-## Design Rules (from module docstring)
-
-- **Chrome never takes a semantic hue.** Borders, backgrounds, labels, and controls are always from Layer 1/2.
-- **Data values never take a chrome hue.** Protein, disease, and drug nodes/bars always use their semantic color.
-- The amino acid composition tab is the sole exception: it uses its own 5-color side-chain-category palette, scoped to that tab only.
+Isolated single-view exceptions: Page 3 Tab 1 standard AlphaFold pLDDT (`#0053D6`/`#65CBF3`/`#FFDB13`/`#FF7D45`) and ClinVar Benign (`#2B7BBA`); Page 2 single-overlay categorical UMAP.

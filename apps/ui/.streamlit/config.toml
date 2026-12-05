@@ -1,15 +1,52 @@
-# Streamlit config tuned for embedding the app as a widget in an external page.
-# Flat editorial palette: #ffffff canvas, #e6e6e6 lines, #888888 secondary, #111111 ink.
+# Streamlit theme tokens locked to apps/ui/theme.py (Apple cool-neutral light chrome).
+# Automated parity check: apps/ui/tests/test_design_system.py.
+
 [theme]
 base = "light"
-primaryColor = "#111111"
-backgroundColor = "#ffffff"
-secondaryBackgroundColor = "#f5f5f5"
-textColor = "#111111"
+primaryColor = "#1D1D1F"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F5F5F7"
+textColor = "#1D1D1F"
+linkColor = "#1D1D1F"
+linkUnderline = true
+borderColor = "#D2D2D7"
+dataframeBorderColor = "#D2D2D7"
+dataframeHeaderBackgroundColor = "#F5F5F7"
+dataframeHeaderTextColor = "#515154"
+codeBackgroundColor = "#F5F5F7"
+codeTextColor = "#1D1D1F"
+
 font = "sans serif"
+codeFont = "monospace"
+baseFontSize = 14
+baseFontWeight = 400
+headingFontSizes = ["28px", "18px", "15px", "14px", "13px", "12px"]
+headingFontWeights = [600, 600, 600, 600, 600, 600]
+metricValueFontSize = "24px"
+metricValueFontWeight = 600
+
+baseRadius = "8px"
+buttonRadius = "8px"
+paddingTop = "24px"
+showWidgetBorder = false
+showSidebarBorder = false
+
+# Native st.badge semantic colors aligned 1:1 with apps/ui/theme.py.
+blueColor = "#3A5A78"
+redColor = "#A8333F"
+redBackgroundColor = "#FDECEC"
+redTextColor = "#9E1F2B"
+orangeColor = "#8F5B00"
+orangeBackgroundColor = "#FEF5E7"
+orangeTextColor = "#8F5B00"
+greenColor = "#2F7A52"
+greenBackgroundColor = "#EAF5EE"
+greenTextColor = "#1F6340"
+grayColor = "#6E6E73"
+grayBackgroundColor = "#E8E8ED"
+grayTextColor = "#1D1D1F"
 
 [client]
-# Hide the developer toolbar (hamburger / "Deploy") for a clean embedded widget.
 toolbarMode = "minimal"
 
 [server]

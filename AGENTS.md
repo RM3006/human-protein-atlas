@@ -51,6 +51,7 @@ Use `uv run --no-sync python scripts/check.py` inside offline environments.
 | System topology and historical ADRs | `ARCHITECTURE.md` |
 | Source schemas, join keys, and refresh cadence | `docs/protein_atlas_data_source_manifest.md` |
 | Hand-curated 100-protein editorial list | `docs/protein_atlas_curation_list.md` |
+| Locked v2 Streamlit UI design contract | `.agents/rules/ui-design.md` |
 
 Update `README.md`, `ARCHITECTURE.md`, and `docs/protein_atlas_data_source_manifest.md` at **phase milestones**, not on every commit.
 
