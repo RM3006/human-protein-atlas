@@ -25,7 +25,7 @@ from atlas.logging import logger
 from atlas.resources.iceberg import IcebergResource
 
 OT_VERSION = "26.03"
-OT_HISTORICAL_VERSIONS: tuple[str, ...] = ("25.03", "25.09", "26.03")
+OT_HISTORICAL_VERSIONS: tuple[str, ...] = ("25.03", "25.09", "25.12", "26.03")
 _OT_FTP_BASE = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform"
 
 OT_TARGETS_COLUMNS = [
@@ -46,7 +46,8 @@ OT_ASSOC_DATASOURCE_COLUMNS = [
     "evidenceCount",
 ]
 OT_DRUGS_COLUMNS = ["drugId", "targetId", "diseases", "maxClinicalStage"]
-OT_DRUG_MOLECULES_COLUMNS = ["id", "name", "drugType"]
+OT_DRUG_MOLECULES_COLUMNS = ["id", "name", "drugType", "parentId"]
+OT_DRUG_WARNINGS_COLUMNS = ["chemblIds", "warningType"]
 OT_DRUG_MOA_COLUMNS = ["actionType", "mechanismOfAction", "chemblIds", "targets"]
 
 CLINICAL_STAGE_TO_PHASE: dict[str, int | None] = {
@@ -123,7 +124,7 @@ def normalize_association_history_df(df: pl.DataFrame, release: str) -> pl.DataF
 
 def normalize_drug_phase_history_df(df: pl.DataFrame, release: str) -> pl.DataFrame:
     """Normalize OT 25.03/25.09 known_drug and 26.03 clinical_target phase history."""
-    # 1. Map either numeric phase (pre-26.03) or string maxClinicalStage (26.03+) to Int16.
+    # 1. Map numeric phase (pre-26.03) or string maxClinicalStage (26.03+) with schema epoch.
     if "maxClinicalStage" in df.columns:
         unknown = (
             set(df["maxClinicalStage"].drop_nulls().unique().to_list())
@@ -133,6 +134,7 @@ def normalize_drug_phase_history_df(df: pl.DataFrame, release: str) -> pl.DataFr
             raise RuntimeError(f"Unexpected maxClinicalStage values in OT {release}: {unknown}")
         mapped = df.select(
             pl.lit(release).alias("release_version"),
+            pl.lit("clinical_target").alias("schema_epoch"),
             pl.col("drugId").cast(pl.String),
             pl.col("targetId").cast(pl.String),
             pl.col("maxClinicalStage")
@@ -142,6 +144,7 @@ def normalize_drug_phase_history_df(df: pl.DataFrame, release: str) -> pl.DataFr
     elif "phase" in df.columns:
         mapped = df.select(
             pl.lit(release).alias("release_version"),
+            pl.lit("known_drug").alias("schema_epoch"),
             pl.col("drugId").cast(pl.String),
             pl.col("targetId").cast(pl.String),
             pl.col("phase").floor().cast(pl.Int16).alias("max_phase"),
@@ -149,8 +152,10 @@ def normalize_drug_phase_history_df(df: pl.DataFrame, release: str) -> pl.DataFr
     else:
         raise RuntimeError(f"Missing phase/maxClinicalStage column in OT {release} drugs.")
 
-    # 2. Aggregate to the highest observed phase per (release, drugId, targetId).
-    return mapped.group_by(["release_version", "drugId", "targetId"]).agg(pl.col("max_phase").max())
+    # 2. Aggregate to the highest observed phase per (release, schema_epoch, drugId, targetId).
+    return mapped.group_by(["release_version", "schema_epoch", "drugId", "targetId"]).agg(
+        pl.col("max_phase").max()
+    )
 
 
 def _ingest_ot_table(
@@ -282,22 +287,106 @@ def ot_drugs_raw(
     )
 
 
+def enrich_drug_molecules_with_warnings(
+    molecules_df: pl.DataFrame,
+    warnings_df: pl.DataFrame,
+) -> pl.DataFrame:
+    """Join Open Targets 26.03 drug_warning flags onto drug_molecule rows.
+
+    Propagates withdrawal and black-box warning flags from ``parentId`` to child
+    salt formulations when ``parentId`` is present, then drops ``parentId`` to
+    preserve the canonical Bronze molecule schema.
+    """
+    base_cols = ["id", "name", "drugType"]
+    # 1. Default warning flags to False when warnings_df is empty.
+    if warnings_df.is_empty():
+        return molecules_df.select(base_cols).with_columns(
+            pl.lit(False).alias("hasBeenWithdrawn"),
+            pl.lit(False).alias("blackBoxWarning"),
+        )
+
+    # 2. Explode chemblIds and aggregate withdrawn/black-box flags per drug ID.
+    flags = (
+        warnings_df.select(
+            pl.col("chemblIds").alias("id"),
+            pl.col("warningType").cast(pl.String),
+        )
+        .explode("id", empty_as_null=True)
+        .filter(pl.col("id").is_not_null())
+        .group_by("id")
+        .agg(
+            (pl.col("warningType") == "Withdrawn").any().alias("_self_withdrawn"),
+            (pl.col("warningType") == "Black Box Warning").any().alias("_self_bb"),
+        )
+    )
+
+    # 3. Join direct flags and propagate parent flags to child salts via parentId.
+    joined = molecules_df.join(flags, on="id", how="left")
+    if "parentId" in molecules_df.columns:
+        parent_flags = flags.rename(
+            {
+                "id": "parentId",
+                "_self_withdrawn": "_parent_withdrawn",
+                "_self_bb": "_parent_bb",
+            }
+        )
+        joined = joined.join(parent_flags, on="parentId", how="left")
+        withdrawn_expr = pl.col("_self_withdrawn").fill_null(False) | pl.col(
+            "_parent_withdrawn"
+        ).fill_null(False)
+        bb_expr = pl.col("_self_bb").fill_null(False) | pl.col("_parent_bb").fill_null(False)
+    else:
+        withdrawn_expr = pl.col("_self_withdrawn").fill_null(False)
+        bb_expr = pl.col("_self_bb").fill_null(False)
+
+    return joined.select(
+        *base_cols,
+        withdrawn_expr.cast(pl.Boolean).alias("hasBeenWithdrawn"),
+        bb_expr.cast(pl.Boolean).alias("blackBoxWarning"),
+    )
+
+
 @asset(group_name="ingest", compute_kind="python")
 def ot_drug_molecules_raw(
     context: AssetExecutionContext, iceberg: IcebergResource
 ) -> MaterializeResult[Any]:
-    """Open Targets drug molecule metadata -> Bronze Iceberg.
+    """Open Targets drug molecule metadata enriched with withdrawal/warning flags -> Iceberg.
 
-    Produces: Iceberg table of (id, name, drugType) rows from ``drug_molecule``.
-    Depends on: OT EBI FTP v26.03 ``drug_molecule/`` dataset and Iceberg.
+    Produces: Iceberg table of (id, name, drugType, hasBeenWithdrawn, blackBoxWarning).
+    Depends on: OT EBI FTP v26.03 ``drug_molecule/`` and ``drug_warning/`` plus Iceberg.
     Lands at: ``bronze.ot_drug_molecules`` in R2 Data Catalog.
     """
-    return _ingest_ot_table(
-        context,
-        iceberg,
-        dataset="drug_molecule",
-        columns=OT_DRUG_MOLECULES_COLUMNS,
-        table_name="ot_drug_molecules",
+    # 1. Fetch drug_molecule and drug_warning datasets from Open Targets v26.03.
+    with httpx.Client(timeout=120.0) as client:
+        molecules_df = fetch_dataset(
+            client, "drug_molecule", OT_DRUG_MOLECULES_COLUMNS, version=OT_VERSION
+        )
+        warnings_df = fetch_dataset(
+            client, "drug_warning", OT_DRUG_WARNINGS_COLUMNS, version=OT_VERSION
+        )
+
+    # 2. Enrich molecules with boolean withdrawal and black-box flags and commit to Iceberg.
+    df = enrich_drug_molecules_with_warnings(molecules_df, warnings_df)
+    snapshot_id = iceberg.write_table(df, "ot_drug_molecules", release=OT_VERSION)
+    context.log.info(
+        "Wrote %d OT drug_molecule rows (%d withdrawn, %d black-box) to %s.ot_drug_molecules "
+        "(snapshot %d)",
+        df.height,
+        int(df["hasBeenWithdrawn"].sum()),
+        int(df["blackBoxWarning"].sum()),
+        iceberg.namespace,
+        snapshot_id,
+    )
+    return MaterializeResult(
+        metadata={
+            "num_records": MetadataValue.int(df.height),
+            "num_withdrawn": MetadataValue.int(int(df["hasBeenWithdrawn"].sum())),
+            "num_black_box": MetadataValue.int(int(df["blackBoxWarning"].sum())),
+            "ot_version": MetadataValue.text(OT_VERSION),
+            "iceberg_table": MetadataValue.text(f"{iceberg.namespace}.ot_drug_molecules"),
+            "snapshot_id": MetadataValue.int(snapshot_id),
+            "preview": MetadataValue.md(f"```\n{df.head(5)}\n```"),
+        }
     )
 
 

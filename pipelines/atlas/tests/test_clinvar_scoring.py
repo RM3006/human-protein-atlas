@@ -126,3 +126,62 @@ def test_build_variant_score_df_schema_and_values() -> None:
     assert df.height == 1
     assert df["esm2_llr"][0] == pytest.approx(-6.42, abs=1e-5)
     assert df["was_windowed"][0] is False
+
+
+def test_select_stratified_variant_cohort_samples_uniformly_by_hash() -> None:
+    rows: list[dict[str, object]] = []
+    # 1. Create one balanced gene spanning positions 1..400 and many genes A..Z.
+    for pos in range(1, 201):
+        rows.append(
+            {
+                "uniprot_accession": "P00001",
+                "protein_pos": pos,
+                "ref_aa": "A",
+                "alt_aa": "V",
+                "clinical_label": "pathogenic",
+                "review_stars": 2,
+                "sequence": "A" * 400,
+            }
+        )
+        rows.append(
+            {
+                "uniprot_accession": "P00001",
+                "protein_pos": pos + 200,
+                "ref_aa": "A",
+                "alt_aa": "G",
+                "clinical_label": "benign",
+                "review_stars": 2,
+                "sequence": "A" * 400,
+            }
+        )
+    for idx in range(60):
+        prefix = "A" if idx < 30 else "Z"
+        rows.append(
+            {
+                "uniprot_accession": f"{prefix}{idx:05d}",
+                "protein_pos": 10,
+                "ref_aa": "M",
+                "alt_aa": "L",
+                "clinical_label": "pathogenic",
+                "review_stars": 2,
+                "sequence": "M" * 20,
+            }
+        )
+
+    df = pl.DataFrame(rows)
+    cohort = select_stratified_variant_cohort(df, limit=130, max_per_gene_tier1=100)
+
+    # 2. Verify positional coverage reaches the C-terminal half and Z-prefixed genes are sampled.
+    cohort_tier1 = select_stratified_variant_cohort(df, limit=100, max_per_gene_tier1=100)
+    p1_path_positions = cohort_tier1.filter(
+        (pl.col("uniprot_accession") == "P00001") & (pl.col("clinical_label") == "pathogenic")
+    )["protein_pos"].to_list()
+    assert len(p1_path_positions) == 50
+    assert max(p1_path_positions) > 150
+    assert min(p1_path_positions) < 50
+
+    tier2_accs = cohort.filter(pl.col("uniprot_accession") != "P00001")[
+        "uniprot_accession"
+    ].to_list()
+    assert any(acc.startswith("A") for acc in tier2_accs)
+    assert any(acc.startswith("Z") for acc in tier2_accs)

@@ -1,18 +1,18 @@
 {{ config(materialized='table') }}
 
 -- Channel-decomposed Open Targets gene-disease evidence scores per (protein, disease).
--- Splits genetic, somatic, known-drug, literature, and RNA/functional channels.
+-- Strictly separates human germline genetics, somatic cancer genetics, known drugs,
+-- functional CRISPR screens, animal models (IMPC), bulk RNA expression, literature,
+-- and curated Reactome pathways, pruned to pairs meeting the >= 0.1 overall_score floor.
 
 WITH targets AS (
     SELECT ensembl_gene_id, uniprot_accession
     FROM {{ ref('stg_ot_targets') }}
     WHERE uniprot_accession IS NOT NULL
 ),
-proteins AS (
-    SELECT uniprot_accession FROM {{ ref('dim_protein') }}
-),
-diseases AS (
-    SELECT efo_id FROM {{ ref('dim_disease') }}
+qualified_pairs AS (
+    SELECT uniprot_accession, efo_id
+    FROM {{ ref('fact_protein_disease') }}
 )
 
 SELECT
@@ -24,7 +24,7 @@ SELECT
                 WHEN a.datasource_id IN (
                     'gwas_credible_sets', 'eva', 'clingen', 'gene_burden',
                     'genomics_england', 'orphanet', 'uniprot_variants',
-                    'gene2phenotype', 'uniprot_literature', 'impc'
+                    'gene2phenotype'
                 ) THEN a.association_score
             END
         ) AS DECIMAL(10, 6)
@@ -49,7 +49,31 @@ SELECT
     CAST(
         MAX(
             CASE
-                WHEN a.datasource_id = 'europepmc'
+                WHEN a.datasource_id IN ('crispr', 'crispr_screen')
+                THEN a.association_score
+            END
+        ) AS DECIMAL(10, 6)
+    ) AS functional_score,
+    CAST(
+        MAX(
+            CASE
+                WHEN a.datasource_id = 'impc'
+                THEN a.association_score
+            END
+        ) AS DECIMAL(10, 6)
+    ) AS animal_model_score,
+    CAST(
+        MAX(
+            CASE
+                WHEN a.datasource_id = 'expression_atlas'
+                THEN a.association_score
+            END
+        ) AS DECIMAL(10, 6)
+    ) AS rna_score,
+    CAST(
+        MAX(
+            CASE
+                WHEN a.datasource_id IN ('europepmc', 'uniprot_literature')
                 THEN a.association_score
             END
         ) AS DECIMAL(10, 6)
@@ -57,16 +81,15 @@ SELECT
     CAST(
         MAX(
             CASE
-                WHEN a.datasource_id IN ('expression_atlas', 'crispr', 'crispr_screen')
+                WHEN a.datasource_id = 'reactome'
                 THEN a.association_score
             END
         ) AS DECIMAL(10, 6)
-    ) AS rna_score
+    ) AS pathway_score
 FROM {{ ref('stg_ot_associations_datasource') }} a
 INNER JOIN targets t
     ON a.ensembl_gene_id = t.ensembl_gene_id
-INNER JOIN proteins p
-    ON t.uniprot_accession = p.uniprot_accession
-INNER JOIN diseases d
-    ON a.efo_id = d.efo_id
+INNER JOIN qualified_pairs qp
+    ON t.uniprot_accession = qp.uniprot_accession
+   AND a.efo_id = qp.efo_id
 GROUP BY t.uniprot_accession, a.efo_id

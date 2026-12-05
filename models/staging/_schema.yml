@@ -22,11 +22,17 @@ models:
       - name: function_raw
         description: "UniProt FUNCTION free-text annotation, biologist-flavored (e.g. \"Insulin decreases blood glucose concentration...\"). Rewritten into plain English downstream by `stg_llm_rewrites` / the editorial seed. NULL where UniProt has no function text for the protein."
       - name: pfam_id
-        description: "First Pfam protein-family ID from the record's cross-references (e.g. `PF00049`). Only the first is kept; a protein with multiple Pfam domains shows just the primary one."
+        description: "First Pfam protein-family ID from the record's cross-references (e.g. `PF00049`)."
+      - name: pfam_ids
+        description: "Full list of Pfam domain IDs from UniProt cross-references for multi-domain overlap."
       - name: ensembl_gene_id
         description: "First Ensembl gene ID from UniProt's own cross-references (e.g. `ENSG00000254647`), carried through to `dim_protein` as a display field. Not used to join Open Targets — that join instead resolves via `stg_ot_targets`, which derives `uniprot_accession` independently from Open Targets' own `proteinIds`; the two sources' Ensembl IDs are never cross-validated. NULL where UniProt has no Ensembl cross-reference."
       - name: string_protein_id
         description: "First STRING protein ID from UniProt's own cross-references (e.g. `9606.ENSP00000250971`), carried through to `dim_protein` as a display field. Not used to join STRING interactions — `stg_string` ships already resolved to `uniprot_accession` (mapped during ingest, see `pipelines/atlas/assets/ingest/string.py`). NULL where UniProt has no STRING cross-reference."
+      - name: pdb_count
+        description: "Count of distinct experimental PDB structure cross-references in UniProt."
+        tests:
+          - not_null
 
   - name: stg_hpa
     description: "Human Protein Atlas proteome summary (v24), one row per UniProt accession."
@@ -64,6 +70,12 @@ models:
         description: "STRING-DB confidence score, integer 0-1000 (divide by 1000 for a 0-1 confidence fraction). Pre-filtered to >= 700 — STRING's own \"high confidence\" threshold — during ingest."
         tests:
           - not_null
+      - name: physical_score
+        description: "STRING-DB physical subnetwork score (>= 700 when present, NULL for functional-only edges)."
+      - name: is_physical_interaction
+        description: "TRUE when the interaction appears in STRING physical links at score >= 700."
+        tests:
+          - not_null
 
   - name: stg_ot_targets
     description: "Open Targets target metadata with UniProt Swiss-Prot accession extracted from proteinIds."
@@ -79,6 +91,36 @@ models:
         description: "Open Targets' full gene/protein name (e.g. \"insulin\"). Not currently surfaced in any mart — kept for potential future display use."
       - name: uniprot_accession
         description: "{{ doc('uniprot_accession') }} Extracted from `proteinIds` where `source = 'uniprot_swissprot'`. NULL for target rows with no Swiss-Prot mapping (rare, and common for non-human species); NULL rows are filtered out via `INNER JOIN` wherever this model feeds a mart, never coerced (CLAUDE.md rule 5)."
+      - name: sm_tractability_tier
+        description: "Open Targets small-molecule tractability tier."
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Clinical Precedence
+                  - Discovery Precedence
+                  - Predicted Tractable
+                  - None
+      - name: ab_tractability_tier
+        description: "Open Targets antibody tractability tier."
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Clinical Precedence
+                  - Predicted High-Conf Surface/Secreted
+                  - Predicted Med/Low-Conf
+                  - None
+      - name: has_protac_tractability
+        description: "TRUE when Open Targets lists any positive PR (PROTAC) tractability evidence."
+        tests:
+          - not_null
+      - name: has_other_clinical_modality
+        description: "TRUE when Open Targets lists any positive OC (other clinical modality) evidence."
+        tests:
+          - not_null
 
   - name: stg_ot_diseases
     description: "Open Targets EFO disease ontology — one row per disease term."
@@ -153,6 +195,14 @@ models:
         description: "Preferred/display drug name (e.g. \"Humulin\"). NULL if Open Targets has no preferred name for the molecule."
       - name: modality
         description: "Drug type/modality category (e.g. \"Small molecule\", \"Antibody\")."
+      - name: has_been_withdrawn
+        description: "TRUE when Open Targets flags the drug as withdrawn from clinical use."
+        tests:
+          - not_null
+      - name: has_black_box_warning
+        description: "TRUE when Open Targets flags an FDA black-box warning on the drug."
+        tests:
+          - not_null
 
   - name: stg_llm_rewrites
     description: "Claude Haiku plain-English rewrites of UniProt function text for all ~20k proteins. Written by the protein_llm_rewrites Dagster asset."
@@ -197,6 +247,10 @@ models:
       - name: reactome_id
         tests:
           - not_null
+      - name: top_level_reactome_id
+        description: "Canonical top-level Reactome root pathway ID resolved from ReactomePathwaysRelation."
+      - name: top_level_pathway_name
+        description: "Canonical top-level Reactome root pathway name (one of 29 roots)."
 
   - name: stg_chembl_targets
     description: "ChEMBL UniProt-to-target ID mapping."
@@ -219,6 +273,21 @@ models:
         tests:
           - not_null
       - name: pchembl_value
+        tests:
+          - not_null
+      - name: standard_type
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['IC50', 'Ki', 'Kd', 'EC50']
+      - name: assay_type
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['B', 'F']
+      - name: confidence_score
         tests:
           - not_null
 
@@ -264,6 +333,13 @@ models:
       - name: release_version
         tests:
           - not_null
+      - name: schema_epoch
+        description: "Open Targets schema epoch ('known_drug' pre-26.03 vs 'clinical_target' 26.03+)."
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['known_drug', 'clinical_target']
       - name: chembl_id
         tests:
           - not_null

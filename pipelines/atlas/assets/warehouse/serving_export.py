@@ -31,16 +31,18 @@ SERVING_TABLE_SPECS: tuple[tuple[str, str, str], ...] = (
     ("fact_protein_aa_composition", "*", "uniprot_accession, amino_acid_code"),
     ("fact_drug_target_disease", "*", "uniprot_accession, chembl_id, efo_id"),
     ("fact_bioactivity", "*", "uniprot_accession, median_pchembl DESC"),
+    ("fact_target_safety", "*", "uniprot_accession, safety_event"),
     ("fact_pathway_membership", "*", "uniprot_accession, reactome_id"),
     ("mart_target_prioritization", "*", "efo_id, overall_score DESC, uniprot_accession"),
     ("mart_atlas_points", "*", "uniprot_accession"),
     # 1. Omit the 1280-dim float vector from UI serving Parquet to stay compact (~19 MB total).
-    ("fact_embedding", "uniprot_accession, umap_x, umap_y", "uniprot_accession"),
+    ("fact_embedding", "uniprot_accession, umap_x, umap_y, was_truncated", "uniprot_accession"),
     ("fact_protein_neighbor", "*", "uniprot_accession, rank"),
     ("fact_variant", "*", "uniprot_accession, protein_pos"),
     ("mart_variant_benchmark", "*", "benchmark_scope, roc_auc DESC"),
     ("mart_variant_benchmark_curves", "*", "benchmark_scope, point_idx"),
     ("mart_druggability_transfer", "*", "max_overall_score DESC, esm2_similarity DESC"),
+    ("mart_release_diff", "*", "diff_type, release_to DESC, ABS(score_delta) DESC"),
     ("mart_llm_eval_summary", "*", "uniprot_accession"),
     ("seed_amino_acids", "*", "amino_acid_code"),
 )
@@ -68,14 +70,16 @@ def export_table_to_parquet(
     output_path: Path,
     *,
     columns_sql: str = "*",
+    where_sql: str | None = None,
 ) -> dict[str, Any]:
     """Export one sorted table from DuckDB to ZSTD Parquet and compute its SHA-256."""
+    where_clause = f" WHERE {where_sql}" if where_sql else ""
     # 1. Write a sorted ZSTD-compressed Parquet file using DuckDB COPY.
     conn.execute(
-        f"COPY (SELECT {columns_sql} FROM {table_name} ORDER BY {order_by}) "
+        f"COPY (SELECT {columns_sql} FROM {table_name}{where_clause} ORDER BY {order_by}) "
         f"TO '{output_path.as_posix()}' (FORMAT PARQUET, COMPRESSION ZSTD)"
     )
-    row_count_result = conn.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()
+    row_count_result = conn.execute(f"SELECT COUNT(*) FROM {table_name}{where_clause}").fetchone()
     row_count = int(row_count_result[0]) if row_count_result is not None else 0
     payload = output_path.read_bytes()
     return {
@@ -99,6 +103,7 @@ def export_table_to_parquet(
         AssetKey("fact_protein_aa_composition"),
         AssetKey("fact_drug_target_disease"),
         AssetKey("fact_bioactivity"),
+        AssetKey("fact_target_safety"),
         AssetKey("fact_pathway_membership"),
         AssetKey("mart_target_prioritization"),
         AssetKey("mart_atlas_points"),
@@ -108,6 +113,7 @@ def export_table_to_parquet(
         AssetKey("mart_variant_benchmark"),
         AssetKey("mart_variant_benchmark_curves"),
         AssetKey("mart_druggability_transfer"),
+        AssetKey("mart_release_diff"),
         AssetKey("mart_llm_eval_summary"),
         AssetKey("seed_amino_acids"),
     ],

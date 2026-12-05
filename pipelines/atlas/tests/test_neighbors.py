@@ -11,7 +11,7 @@ import polars as pl
 import pytest
 from numpy.typing import NDArray
 
-from atlas.assets.ml.neighbors import top_k_neighbors
+from atlas.assets.ml.neighbors import top_k_neighbors, whiten_embeddings
 
 
 def _row(vector: list[float]) -> NDArray[np.float32]:
@@ -62,3 +62,39 @@ def test_returns_expected_columns_and_row_count() -> None:
 
     assert set(df.columns) == {"uniprot_accession", "neighbor_accession", "similarity", "rank"}
     assert df.height == len(accessions) * 2
+
+
+def test_whitening_removes_shared_anisotropic_background() -> None:
+    rng = np.random.default_rng(42)
+    dims = 32
+    background = np.zeros(dims, dtype=np.float32)
+    background[0] = 1.0
+
+    # 1. Build four orthogonal clusters dominated by a varying shared nuisance direction.
+    vecs: list[NDArray[np.float32]] = []
+    accessions: list[str] = []
+    for cluster_idx, label in enumerate(("A", "B", "C", "D")):
+        cluster_dir = np.zeros(dims, dtype=np.float32)
+        cluster_dir[cluster_idx + 1] = 1.0
+        for i in range(6):
+            bg_scale = float(rng.uniform(15.0, 35.0))
+            noise = rng.normal(0.0, 0.04, size=dims).astype(np.float32)
+            vecs.append(bg_scale * background + cluster_dir + noise)
+            accessions.append(f"{label}{i}")
+
+    raw = np.vstack(vecs)
+    raw_norm = raw / np.linalg.norm(raw, axis=1, keepdims=True)
+    raw_cross_sim = float(raw_norm[0] @ raw_norm[6])
+    assert raw_cross_sim > 0.98
+
+    whitened = whiten_embeddings(raw, n_components=1)
+    same_cluster_sim = float(whitened[0] @ whitened[1])
+    cross_cluster_sim = float(whitened[0] @ whitened[6])
+    assert same_cluster_sim > 0.85
+    assert cross_cluster_sim < 0.0
+
+    df = top_k_neighbors(accessions, raw, k=3, whiten_pcs=1)
+    a0_neighbors = df.filter(pl.col("uniprot_accession") == "A0").sort("rank")
+    assert a0_neighbors["rank"].to_list() == [1, 2, 3]
+    assert all(n.startswith("A") for n in a0_neighbors["neighbor_accession"].to_list())
+    assert "A0" not in a0_neighbors["neighbor_accession"].to_list()

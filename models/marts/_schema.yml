@@ -55,6 +55,16 @@ models:
       - name: chembl_target_id
         data_type: varchar
         description: "Canonical ChEMBL target ID mapped from ChEMBL's UniProt mapping."
+      - name: pdb_count
+        data_type: integer
+        description: "Count of distinct experimental PDB structures cross-referenced in UniProt."
+        tests:
+          - not_null
+      - name: has_experimental_structure
+        data_type: boolean
+        description: "TRUE when UniProt lists at least one experimental PDB structure."
+        tests:
+          - not_null
       - name: loeuf_score
         data_type: double
         description: "gnomAD v4.1 LOEUF loss-of-function intolerance upper bound."
@@ -64,6 +74,26 @@ models:
       - name: mis_z_score
         data_type: double
         description: "gnomAD v4.1 missense constraint Z-score."
+      - name: sm_tractability_tier
+        data_type: varchar
+        description: "Open Targets small-molecule tractability tier."
+        tests:
+          - not_null
+      - name: ab_tractability_tier
+        data_type: varchar
+        description: "Open Targets antibody tractability tier."
+        tests:
+          - not_null
+      - name: has_protac_tractability
+        data_type: boolean
+        description: "TRUE when Open Targets lists PROTAC tractability evidence."
+        tests:
+          - not_null
+      - name: has_other_clinical_modality
+        data_type: boolean
+        description: "TRUE when Open Targets lists other clinical modality (OC) evidence."
+        tests:
+          - not_null
       - name: is_druggable_sm
         data_type: boolean
         description: "Open Targets small-molecule tractability flag."
@@ -71,7 +101,7 @@ models:
           - not_null
       - name: is_druggable_ab
         data_type: boolean
-        description: "Open Targets antibody tractability flag."
+        description: "Open Targets high-confidence or clinical antibody tractability flag."
         tests:
           - not_null
       - name: has_safety_liability
@@ -79,12 +109,20 @@ models:
         description: "TRUE when Open Targets lists one or more safety liabilities."
         tests:
           - not_null
+      - name: max_tissue_ntpm
+        data_type: double
+        description: "Maximum consensus RNA expression (nTPM) across HPA tissues."
       - name: tissue_specificity_tau
         data_type: double
-        description: "Yanai Tau tissue-specificity index in [0, 1] across HPA consensus organs."
+        description: "Yanai Tau tissue-specificity index in [0, 1] gated on max_tissue_ntpm >= 1.0."
       - name: top_tissue
         data_type: varchar
-        description: "Organ with highest nTPM expression in HPA consensus data."
+        description: "Organ with highest nTPM expression (NULL when max_tissue_ntpm < 1.0)."
+      - name: is_vital_organ_top_tissue
+        data_type: boolean
+        description: "TRUE when top_tissue is a vital toxicity organ (heart, liver, kidney, bone marrow, CNS)."
+        tests:
+          - not_null
       - name: tissue_specificity
         data_type: varchar
         description: "HPA tissue-specificity summary category."
@@ -97,6 +135,11 @@ models:
       - name: subcellular_location
         data_type: varchar
         description: "Comma-separated subcellular compartments from HPA."
+      - name: subcellular_compartment
+        data_type: varchar
+        description: "Coarse subcellular localization bucket (Secreted, Plasma membrane, Nuclear, Intracellular, Unknown)."
+        tests:
+          - not_null
       - name: family_group
         data_type: varchar
         description: "Coarse family bucket for the atlas map color dimension."
@@ -122,7 +165,10 @@ models:
           - not_null
       - name: therapeutic_area
         data_type: varchar
-        description: "Top-level therapeutic area resolved by recursive CTE over EFO parents."
+        description: "Clinically prioritized primary therapeutic area resolved from Open Targets root IDs."
+      - name: therapeutic_areas
+        data_type: varchar[]
+        description: "Sorted distinct list of all Open Targets therapeutic area names for this disease."
       - name: ontology_depth
         data_type: integer
         description: "Shortest path depth from a therapeutic-area root term."
@@ -148,6 +194,16 @@ models:
       - name: modality
         data_type: varchar
         description: "Drug type/modality from `stg_ot_drug_molecules`."
+      - name: has_been_withdrawn
+        data_type: boolean
+        description: "TRUE when Open Targets flags the drug as clinically withdrawn."
+        tests:
+          - not_null
+      - name: has_black_box_warning
+        data_type: boolean
+        description: "TRUE when Open Targets flags an FDA black-box warning."
+        tests:
+          - not_null
 
   - name: fact_protein_tissue
     description: "Quantitative HPA RNA consensus expression per (protein, organ)."
@@ -206,6 +262,14 @@ models:
         data_type: integer
         tests:
           - not_null
+      - name: physical_score
+        data_type: integer
+        description: "STRING physical subnetwork score (>= 700 when present, NULL for functional-only edges)."
+      - name: is_physical_interaction
+        data_type: boolean
+        description: "TRUE when the protein pair has a STRING physical interaction score >= 700."
+        tests:
+          - not_null
 
   - name: fact_protein_disease
     description: "Open Targets gene-disease association scores floored at 0.1."
@@ -262,9 +326,15 @@ models:
         data_type: decimal(10, 6)
       - name: known_drug_score
         data_type: decimal(10, 6)
-      - name: literature_score
+      - name: functional_score
+        data_type: decimal(10, 6)
+      - name: animal_model_score
         data_type: decimal(10, 6)
       - name: rna_score
+        data_type: decimal(10, 6)
+      - name: literature_score
+        data_type: decimal(10, 6)
+      - name: pathway_score
         data_type: decimal(10, 6)
 
   - name: fact_protein_aa_composition
@@ -327,13 +397,16 @@ models:
               arguments:
                 to: ref('dim_disease')
                 field: efo_id
+      - name: target_max_phase
+        data_type: smallint
+        description: "Target-specific maximum clinical trial phase (0-4) from clinical_target."
       - name: mechanism_of_action
         data_type: varchar
       - name: action_type
         data_type: varchar
 
   - name: fact_bioactivity
-    description: "ChEMBL human single-protein potency summary per (drug, protein, endpoint)."
+    description: "Quantitative ChEMBL bioactivity per (compound, protein, endpoint, assay type)."
     config:
       contract:
         enforced: true
@@ -354,16 +427,66 @@ models:
         data_type: varchar
         tests:
           - not_null
+      - name: assay_type
+        data_type: varchar
+        description: "ChEMBL assay type ('B' biochemical binding, 'F' cellular functional)."
+        tests:
+          - not_null
       - name: median_pchembl
         data_type: double
+        tests:
+          - not_null
+      - name: median_value_nm
+        data_type: double
+        description: "Median potency in nanomolar derived deterministically as 10^(9 - median_pchembl)."
         tests:
           - not_null
       - name: assay_count
         data_type: integer
         tests:
           - not_null
-      - name: min_ic50_nm
-        data_type: double
+      - name: max_confidence_score
+        data_type: smallint
+        description: "Maximum ChEMBL assay-to-target confidence score (8 or 9)."
+        tests:
+          - not_null
+      - name: is_clinical_drug
+        data_type: boolean
+        description: "TRUE when chembl_id appears in dim_drug."
+        tests:
+          - not_null
+      - name: n_active_targets
+        data_type: integer
+        description: "Count of distinct human targets where this compound has median_pchembl >= 6.0."
+        tests:
+          - not_null
+
+  - name: fact_target_safety
+    description: "Structured Open Targets target safety liabilities per protein."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: uniprot_accession
+        data_type: varchar
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_protein')
+                field: uniprot_accession
+      - name: safety_event
+        data_type: varchar
+        tests:
+          - not_null
+      - name: event_id
+        data_type: varchar
+      - name: datasource
+        data_type: varchar
+      - name: effect_direction
+        data_type: varchar
+      - name: affected_biosystems
+        data_type: varchar
 
   - name: fact_pathway_membership
     description: "Reactome human pathway memberships per protein."
@@ -388,6 +511,10 @@ models:
         tests:
           - not_null
       - name: evidence_code
+        data_type: varchar
+      - name: top_level_reactome_id
+        data_type: varchar
+      - name: top_level_pathway_name
         data_type: varchar
 
   - name: mart_target_prioritization
@@ -414,6 +541,8 @@ models:
         data_type: varchar
       - name: therapeutic_area
         data_type: varchar
+      - name: therapeutic_areas
+        data_type: varchar[]
       - name: overall_score
         data_type: decimal(10, 6)
         tests:
@@ -424,20 +553,44 @@ models:
         data_type: decimal(10, 6)
       - name: known_drug_score
         data_type: decimal(10, 6)
-      - name: literature_score
+      - name: functional_score
+        data_type: decimal(10, 6)
+      - name: animal_model_score
         data_type: decimal(10, 6)
       - name: rna_score
         data_type: decimal(10, 6)
+      - name: literature_score
+        data_type: decimal(10, 6)
+      - name: pathway_score
+        data_type: decimal(10, 6)
       - name: chembl_target_id
         data_type: varchar
+      - name: pdb_count
+        data_type: integer
+      - name: has_experimental_structure
+        data_type: boolean
       - name: loeuf_score
         data_type: double
       - name: pli_score
+        data_type: double
+      - name: max_tissue_ntpm
         data_type: double
       - name: tissue_specificity_tau
         data_type: double
       - name: top_tissue
         data_type: varchar
+      - name: is_vital_organ_top_tissue
+        data_type: boolean
+      - name: subcellular_compartment
+        data_type: varchar
+      - name: sm_tractability_tier
+        data_type: varchar
+      - name: ab_tractability_tier
+        data_type: varchar
+      - name: has_protac_tractability
+        data_type: boolean
+      - name: has_other_clinical_modality
+        data_type: boolean
       - name: is_druggable_sm
         data_type: boolean
       - name: is_druggable_ab
@@ -452,12 +605,18 @@ models:
         data_type: integer
         tests:
           - not_null
+      - name: total_drugs_any_phase
+        data_type: integer
+        tests:
+          - not_null
       - name: total_drugs_phase3plus
         data_type: integer
         tests:
           - not_null
       - name: max_drug_phase
         data_type: smallint
+      - name: top_action_type
+        data_type: varchar
       - name: nearest_drugged_neighbor_sim
         data_type: double
 
@@ -486,14 +645,32 @@ models:
         data_type: double
         tests:
           - not_null
+      - name: was_truncated
+        data_type: boolean
+        tests:
+          - not_null
+      - name: pdb_count
+        data_type: integer
       - name: loeuf_score
         data_type: double
       - name: pli_score
+        data_type: double
+      - name: max_tissue_ntpm
         data_type: double
       - name: tissue_specificity_tau
         data_type: double
       - name: top_tissue
         data_type: varchar
+      - name: subcellular_compartment
+        data_type: varchar
+      - name: sm_tractability_tier
+        data_type: varchar
+      - name: ab_tractability_tier
+        data_type: varchar
+      - name: has_protac_tractability
+        data_type: boolean
+      - name: has_other_clinical_modality
+        data_type: boolean
       - name: is_druggable_sm
         data_type: boolean
       - name: is_druggable_ab
@@ -595,7 +772,11 @@ models:
           - not_null
           - accepted_values:
               arguments:
-                values: ['global', 'global_2star', 'per_gene']
+                values:
+                  - global_2star_plus
+                  - per_gene
+                  - macro_per_gene_mean
+                  - macro_per_gene_median
       - name: uniprot_accession
         data_type: varchar
         tests:
@@ -661,7 +842,7 @@ models:
           - not_null
 
   - name: mart_druggability_transfer
-    description: "Undrugged disease targets sharing >=0.85 ESM-2 cosine similarity with Phase 3+ drugged targets."
+    description: "Undrugged or early-clinical genetically supported targets sharing whitened ESM-2 similarity and Pfam domains with Phase 3+ small-molecule targets."
     config:
       contract:
         enforced: true
@@ -678,6 +859,21 @@ models:
         data_type: varchar
       - name: pfam_id
         data_type: varchar
+      - name: candidate_clinical_status
+        data_type: varchar
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Undrugged', 'Early Clinical (Ph1-2)']
+      - name: sm_tractability_tier
+        data_type: varchar
+      - name: subcellular_compartment
+        data_type: varchar
+      - name: candidate_was_truncated
+        data_type: boolean
+        tests:
+          - not_null
       - name: loeuf_score
         data_type: double
       - name: pli_score
@@ -706,6 +902,8 @@ models:
           - not_null
       - name: max_genetic_score
         data_type: double
+      - name: max_somatic_score
+        data_type: double
       - name: drugged_neighbor_accession
         data_type: varchar
         tests:
@@ -716,10 +914,18 @@ models:
         data_type: varchar
       - name: neighbor_pfam_id
         data_type: varchar
+      - name: neighbor_was_truncated
+        data_type: boolean
+        tests:
+          - not_null
       - name: neighbor_max_phase
         data_type: smallint
       - name: neighbor_drug_count
         data_type: integer
+        tests:
+          - not_null
+      - name: neighbor_top_drug_chembl_id
+        data_type: varchar
         tests:
           - not_null
       - name: neighbor_top_drug_name
@@ -728,8 +934,13 @@ models:
         data_type: varchar
       - name: neighbor_top_moa
         data_type: varchar
-      - name: neighbor_best_pchembl
+      - name: neighbor_top_action_type
+        data_type: varchar
+      - name: neighbor_drug_pchembl
         data_type: double
+      - name: neighbor_drug_pchembl_type
+        data_type: varchar
+        description: "Assay endpoint and type backing neighbor_drug_pchembl (e.g., 'Ki (B)', 'IC50 (B)')."
       - name: esm2_similarity
         data_type: double
         tests:
@@ -738,8 +949,66 @@ models:
         data_type: integer
         tests:
           - not_null
+      - name: shared_pfam_ids
+        data_type: varchar[]
       - name: same_pfam_family
         data_type: boolean
+        tests:
+          - not_null
+
+  - name: mart_release_diff
+    description: "Epoch-safe Open Targets release tracker covering material disease evidence shifts (|delta| >= 0.15) and same-epoch drug clinical phase changes."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: diff_type
+        data_type: varchar
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['disease_evidence_shift', 'drug_phase_change']
+      - name: release_from
+        data_type: varchar
+        tests:
+          - not_null
+      - name: release_to
+        data_type: varchar
+        tests:
+          - not_null
+      - name: schema_epoch
+        data_type: varchar
+        tests:
+          - not_null
+      - name: uniprot_accession
+        data_type: varchar
+        tests:
+          - not_null
+      - name: gene_symbol
+        data_type: varchar
+      - name: efo_id
+        data_type: varchar
+      - name: disease_name
+        data_type: varchar
+      - name: therapeutic_area
+        data_type: varchar
+      - name: chembl_id
+        data_type: varchar
+      - name: drug_name
+        data_type: varchar
+      - name: score_old
+        data_type: double
+      - name: score_new
+        data_type: double
+      - name: score_delta
+        data_type: double
+      - name: phase_old
+        data_type: smallint
+      - name: phase_new
+        data_type: smallint
+      - name: change_label
+        data_type: varchar
         tests:
           - not_null
 

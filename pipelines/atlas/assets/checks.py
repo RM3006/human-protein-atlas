@@ -175,18 +175,31 @@ def check_dim_protein_quality_gate() -> AssetCheckResult:
 @asset_check(
     asset=AssetKey("fact_protein_disease"),
     name="check_fact_protein_disease_mapping_coverage",
-    description="Verify >= 98% of dim_protein rows or mapped targets maintain valid keys.",
+    description=(
+        "Verify >= 98% of upstream Open Targets Swiss-Prot disease targets map into dim_protein."
+    ),
 )
 def check_fact_protein_disease_mapping_coverage() -> AssetCheckResult:
-    """Validate UniProt ID-mapping coverage between fact_protein_disease and dim_protein."""
+    """Validate upstream stg_ot_targets + stg_ot_associations mapping coverage into dim_protein."""
     token = os.environ["MOTHERDUCK_TOKEN"]
     conn = duckdb.connect(f"md:atlas?motherduck_token={token}")
     try:
+        # 1. Measure real upstream-to-Gold Swiss-Prot mapping retention at overall_score >= 0.1.
         row = conn.execute(
+            "WITH upstream_targets AS ("
+            "    SELECT DISTINCT t.uniprot_accession "
+            "    FROM stg_ot_targets t "
+            "    INNER JOIN stg_ot_associations a "
+            "        ON t.ensembl_gene_id = a.ensembl_gene_id "
+            "    WHERE t.uniprot_accession IS NOT NULL "
+            "      AND a.overall_score >= 0.1"
+            ") "
             "SELECT "
-            "(SELECT COUNT(*) FROM fact_protein_disease) AS total_rows, "
-            "(SELECT COUNT(*) FROM fact_protein_disease f "
-            " JOIN dim_protein p ON f.uniprot_accession = p.uniprot_accession) AS mapped_rows"
+            "    COUNT(*) AS total_rows, "
+            "    COUNT(p.uniprot_accession) AS mapped_rows "
+            "FROM upstream_targets u "
+            "LEFT JOIN dim_protein p "
+            "    ON u.uniprot_accession = p.uniprot_accession"
         ).fetchone()
     finally:
         conn.close()
@@ -199,8 +212,8 @@ def check_fact_protein_disease_mapping_coverage() -> AssetCheckResult:
     return AssetCheckResult(
         passed=passed,
         metadata={
-            "total_rows": MetadataValue.int(total_rows),
-            "mapped_rows": MetadataValue.int(mapped_rows),
+            "upstream_targets": MetadataValue.int(total_rows),
+            "mapped_targets": MetadataValue.int(mapped_rows),
             "mapping_coverage": MetadataValue.float(round(coverage, 4)),
         },
     )
@@ -209,32 +222,114 @@ def check_fact_protein_disease_mapping_coverage() -> AssetCheckResult:
 @asset_check(
     asset=AssetKey("mart_variant_benchmark"),
     name="check_esm2_clinvar_benchmark_auroc",
-    description="Verify global ESM-2 ClinVar zero-shot ROC-AUC meets >= 0.80 quality bar.",
+    description="Verify global 2-star+ and macro per-gene median ESM-2 ClinVar ROC-AUC >= 0.80.",
 )
 def check_esm2_clinvar_benchmark_auroc() -> AssetCheckResult:
-    """Validate global ESM-2 ClinVar ROC-AUC and PR-AUC in mart_variant_benchmark."""
+    """Validate global_2star_plus and macro_per_gene_median ROC-AUC in mart_variant_benchmark."""
+    token = os.environ["MOTHERDUCK_TOKEN"]
+    conn = duckdb.connect(f"md:atlas?motherduck_token={token}")
+    try:
+        rows = conn.execute(
+            "SELECT benchmark_scope, n_variants, roc_auc, pr_auc "
+            "FROM mart_variant_benchmark "
+            "WHERE benchmark_scope IN ('global_2star_plus', 'macro_per_gene_median')"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    by_scope = {str(r[0]): (int(r[1]), float(r[2]), float(r[3])) for r in rows}
+    global_row = by_scope.get("global_2star_plus")
+    macro_row = by_scope.get("macro_per_gene_median")
+    if global_row is None or macro_row is None:
+        return AssetCheckResult(
+            passed=False,
+            metadata={"present_scopes": MetadataValue.text(", ".join(sorted(by_scope)))},
+        )
+    g_n, g_roc, g_pr = global_row
+    m_n, m_roc, m_pr = macro_row
+    return AssetCheckResult(
+        passed=g_n >= 10_000 and g_roc >= 0.80 and m_roc >= 0.80,
+        metadata={
+            "global_n_variants": MetadataValue.int(g_n),
+            "global_roc_auc": MetadataValue.float(round(g_roc, 4)),
+            "global_pr_auc": MetadataValue.float(round(g_pr, 4)),
+            "macro_per_gene_n_variants": MetadataValue.int(m_n),
+            "macro_per_gene_median_roc_auc": MetadataValue.float(round(m_roc, 4)),
+            "macro_per_gene_median_pr_auc": MetadataValue.float(round(m_pr, 4)),
+        },
+    )
+
+
+@asset_check(
+    asset=AssetKey("protein_neighbors"),
+    name="check_neighbors_whitening_spread",
+    description=(
+        "Verify fact_protein_neighbor median similarity < 0.85 "
+        "(guards against unwhitened anisotropy)."
+    ),
+)
+def check_neighbors_whitening_spread() -> AssetCheckResult:
+    """Validate whitened ESM-2 neighbor similarity distribution in fact_protein_neighbor."""
     token = os.environ["MOTHERDUCK_TOKEN"]
     conn = duckdb.connect(f"md:atlas?motherduck_token={token}")
     try:
         row = conn.execute(
-            "SELECT n_variants, roc_auc, pr_auc "
-            "FROM mart_variant_benchmark "
-            "WHERE benchmark_scope = 'global' AND uniprot_accession = 'ALL'"
+            "SELECT "
+            "QUANTILE_CONT(similarity, 0.10), "
+            "QUANTILE_CONT(similarity, 0.50), "
+            "QUANTILE_CONT(similarity, 0.90) "
+            "FROM fact_protein_neighbor"
         ).fetchone()
     finally:
         conn.close()
 
-    if row is None:
+    if row is None or row[1] is None:
         return AssetCheckResult(
-            passed=False, metadata={"reason": MetadataValue.text("missing_row")}
+            passed=False, metadata={"reason": MetadataValue.text("empty_neighbors")}
         )
-    n_variants, roc_auc, pr_auc = int(row[0]), float(row[1]), float(row[2])
+    p10, p50, p90 = float(row[0]), float(row[1]), float(row[2])
     return AssetCheckResult(
-        passed=n_variants >= 10_000 and roc_auc >= 0.80,
+        passed=p50 < 0.85,
         metadata={
-            "n_variants": MetadataValue.int(n_variants),
-            "roc_auc": MetadataValue.float(round(roc_auc, 4)),
-            "pr_auc": MetadataValue.float(round(pr_auc, 4)),
+            "p10_similarity": MetadataValue.float(round(p10, 4)),
+            "p50_similarity": MetadataValue.float(round(p50, 4)),
+            "p90_similarity": MetadataValue.float(round(p90, 4)),
+        },
+    )
+
+
+@asset_check(
+    asset=AssetKey("mart_release_diff"),
+    name="check_release_diff_no_cross_epoch_drug_jumps",
+    description=(
+        "Verify zero drug_phase_change rows span across the "
+        "25.x known_drug -> 26.03 clinical_target epoch break."
+    ),
+)
+def check_release_diff_no_cross_epoch_drug_jumps() -> AssetCheckResult:
+    """Validate mart_release_diff excludes cross-epoch drug phase comparisons."""
+    token = os.environ["MOTHERDUCK_TOKEN"]
+    conn = duckdb.connect(f"md:atlas?motherduck_token={token}")
+    try:
+        row = conn.execute(
+            "SELECT "
+            "COUNT(*) FILTER (WHERE diff_type = 'drug_phase_change') AS total_drug_diffs, "
+            "COUNT(*) FILTER ("
+            "    WHERE diff_type = 'drug_phase_change' "
+            "      AND release_from IN ('25.03', '25.09', '25.12') "
+            "      AND release_to = '26.03'"
+            ") AS cross_epoch_jumps "
+            "FROM mart_release_diff"
+        ).fetchone()
+    finally:
+        conn.close()
+
+    total_drug_diffs, cross_epoch_jumps = (int(row[0]), int(row[1])) if row is not None else (0, 0)
+    return AssetCheckResult(
+        passed=cross_epoch_jumps == 0,
+        metadata={
+            "total_drug_diffs": MetadataValue.int(total_drug_diffs),
+            "cross_epoch_jumps": MetadataValue.int(cross_epoch_jumps),
         },
     )
 
@@ -244,4 +339,6 @@ all_asset_checks: list[AssetChecksDefinition] = [
     check_dim_protein_quality_gate,
     check_fact_protein_disease_mapping_coverage,
     check_esm2_clinvar_benchmark_auroc,
+    check_neighbors_whitening_spread,
+    check_release_diff_no_cross_epoch_drug_jumps,
 ]
