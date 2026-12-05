@@ -31,15 +31,20 @@ class AtlasDbtTranslator(DagsterDbtTranslator):
         resource_type = dbt_resource_props.get("resource_type")
         source_name = dbt_resource_props.get("source_name")
         name = dbt_resource_props.get("name")
-        # 1. Connect stg_llm_rewrites directly to protein_llm_rewrites without cycles.
-        if resource_type == "source" and source_name == "bronze" and name == "llm_rewrites":
-            return AssetKey("protein_llm_rewrites")
-        # 2. Connect Phase 2 serving marts to upstream ML assets cleanly.
+        # 1. Connect stg_llm_rewrites and stg_llm_rewrite_eval directly without cycles.
+        if resource_type == "source" and source_name == "bronze":
+            if name == "llm_rewrites":
+                return AssetKey("protein_llm_rewrites")
+            if name == "llm_rewrite_eval":
+                return AssetKey("llm_rewrite_eval")
+        # 2. Connect Phase 2/3 serving marts to upstream ML assets cleanly.
         if resource_type == "source" and source_name == "ml":
             if name == "fact_embedding":
                 return AssetKey("protein_embeddings")
             if name == "fact_protein_neighbor":
                 return AssetKey("protein_neighbors")
+            if name == "fact_variant_esm2_score":
+                return AssetKey("clinvar_esm2_scores")
         return super().get_asset_key(dbt_resource_props)
 
 

@@ -26,6 +26,7 @@ A reviewer reading the repo will look for exactly this document. Having it is th
 | 5 | **ChEMBL** (`v37`) | Quantitative potency (`pchembl_value`, `IC50`/`Ki`) & target IDs | Bulk SQL dump + TXT mapping | SQLite (DuckDB-filtered) + TSV | CC-BY-SA 3.0 |
 | 6 | **gnomAD** (`v4.1`) | Gene constraint metrics (`LOEUF`, `pLI`, `mis_z`) | Bulk download | TSV | ODbL / CC-BY 4.0 |
 | 7 | **Reactome** | Human protein-to-pathway memberships | Bulk download | TSV | CC0 |
+| 8 | **ClinVar** (`2026-11-30`) | GRCh38 missense pathogenic/benign clinical variants | Bulk FTP (`variant_summary.txt.gz`) + UniProt ID mapping | TSV (gzipped) | Public domain |
 
 **Anchor identifier across all seven: the UniProt accession** (e.g., `P01308` for insulin). Every other source either uses this directly or joins deterministically through UniProt's `ensembl_gene_id` / `string_protein_id` mappings (never on gene symbol).
 
@@ -455,21 +456,28 @@ Every value on the card has a traceable provenance. That's the test of a working
 
 ---
 
+## Source 8 — ClinVar (GRCh38 Missense, Active)
+
+- **URL**: `https://ftp.ncbi.nlm.nih.gov/pub/clinvar/tab_delimited/variant_summary.txt.gz` joined deterministically via `HUMAN_9606_idmapping.dat.gz` (`RefSeq_NT` → `GeneID` → `HGNC`, never gene symbol).
+- **What we pull** (`clinvar_variants_raw`): `218,678` GRCh38 missense SNVs (`pathogenic=72,271`, `benign=146,407`). `stg_clinvar` validates exact canonical residue parity (`SUBSTRING(sequence, protein_pos, 1) = ref_aa`) and drops conflicting labels at the same amino acid change, leaving `201,916` verified variants across `15,002` proteins.
+- **ML scoring**: `clinvar_esm2_scores` scores a `28,000`-variant stratified cohort on Modal (`EsmForMaskedLM`, centered 1022-aa windowing) with global **ROC-AUC = `0.9101`** and **PR-AUC = `0.9343`**.
+
+---
+
 ## What's deliberately not in the manifest (or deferred)
 
 - **DisGeNET** — superseded by Open Targets, which already includes DisGeNET evidence with a CC0 license.
 - **OMIM** — commercially licensed; Open Targets aggregates the freely redistributable subset.
 - **KEGG pathways** — commercially restricted for bulk automation; **Reactome** provides CC0 pathway coverage instead.
-- **ClinVar** — planned for v2 Phase 3 (GRCh38 missense hotspots + ESM-2 zero-shot benchmark).
 - **AlphaFold DB** — 0 MB stored in the warehouse; planned for client-side `.cif` fetch in Phase 4.
-- **PubMed abstracts** — out of scope (story-card narratives are curated or Claude Haiku rewrites of UniProt `FUNCTION`).
+- **PubMed abstracts** — out of scope (story-card narratives are curated or Claude Haiku 5.5 rewrites of UniProt `FUNCTION`).
 - **GTEx** — bulk tissue RNA coverage is handled more cleanly via HPA `rna_tissue_consensus.tsv`.
 
 ---
 
 ## Gold warehouse schema (`models/marts/`)
 
-All 13 Gold tables enforce `contract: enforced: true` in `models/marts/_schema.yml`, alongside two SCD Type 2 snapshot tables in `snapshots.*`:
+All 18 Gold tables enforce `contract: enforced: true` in `models/marts/_schema.yml`, alongside two SCD Type 2 snapshot tables in `snapshots.*`:
 
 - **Dimensions**:
   - `dim_protein` (`20,429` rows): anchor table (`uniprot_accession`, `gene_symbol`, `protein_name`, `sequence_length`, `sequence`, `pfam_id`, `function_raw`, `function_friendly`, `tagline`, `is_curated`, `ensembl_gene_id`, `string_protein_id`, `chembl_target_id`, `loeuf_score`, `pli_score`, `mis_z_score`, `is_druggable_sm`, `is_druggable_ab`, `has_safety_liability`, `tissue_specificity_tau`, `top_tissue`, `tissue_specificity`, `tissue_distribution`, `protein_class`, `subcellular_location`, `family_group`, `updated_at`).
@@ -484,11 +492,15 @@ All 13 Gold tables enforce `contract: enforced: true` in `models/marts/_schema.y
   - `fact_drug_target_disease` (`119,762` rows): `(chembl_id, uniprot_accession, efo_id, mechanism_of_action, action_type)`.
   - `fact_bioactivity` (`2,027,554` rows): `(chembl_id, uniprot_accession, standard_type, median_pchembl, assay_count, min_ic50_nm)`.
   - `fact_pathway_membership` (`136,563` rows): `(uniprot_accession, reactome_id, pathway_name, evidence_code)`.
+  - `fact_variant` (`201,916` rows): `(uniprot_accession, protein_pos, ref_aa, alt_aa)` ClinVar GRCh38 missense labels + ESM-2 masked-marginal `esm2_llr` (`28,000` scored).
 - **Pre-joined Serving Marts**:
   - `mart_target_prioritization` (`697,330` rows): protein-disease evidence channels + druggability/safety/constraint/tissue flags + uncapped KPIs (`total_partners`, `total_diseases`, `total_drugs_phase3plus`, `max_drug_phase`, `nearest_drugged_neighbor_sim`).
   - `mart_atlas_points` (`20,428` rows): 2D UMAP coordinates + target flags + `top_pathway_name`.
+  - `mart_variant_benchmark` (`142` rows) & `mart_variant_benchmark_curves` (`202` rows): ESM-2 ClinVar global/2-star/per-gene ROC-AUC & PR-AUC metrics plus binned curve coordinates.
+  - `mart_druggability_transfer` (`15,923` rows): undrugged disease targets sharing `>= 0.85` ESM-2 similarity with Phase 3+ drugged neighbors.
+  - `mart_llm_eval_summary` (`200` rows): stratified `claude-haiku-5-5` rewrite faithfulness & accessibility audit (`faithful=0.930`, `accessible=0.855`, `deterministic=0.980`).
 - **ML Tables (`ml.*`) & Seeds (`seed_*`)**:
-  - `ml.fact_embedding` (`20,431` rows; `embedding[1280]` stripped from `r2://atlas-serving/v2/fact_embedding.parquet`), `ml.fact_protein_neighbor` (`408,620` rows), `seed_amino_acids` (`20` rows), `dim_protein_editorial` (`100` rows), `family_group_map`.
+  - `ml.fact_embedding` (`20,431` rows; `embedding[1280]` stripped from `r2://atlas-serving/v2/fact_embedding.parquet`), `ml.fact_protein_neighbor` (`408,620` rows), `ml.fact_variant_esm2_score` (`28,000` rows), `seed_amino_acids` (`20` rows), `dim_protein_editorial` (`100` rows), `family_group_map`.
 - **SCD Type 2 Snapshots (`snapshots.*`)**:
   - `snap_drug_target_phase`, `snap_disease_evidence` (stepped sequentially across `25.03` → `25.09` → `26.03`).
 

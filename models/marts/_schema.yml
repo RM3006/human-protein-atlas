@@ -516,3 +516,299 @@ models:
         data_type: smallint
       - name: top_pathway_name
         data_type: varchar
+
+  - name: fact_variant
+    description: "ClinVar GRCh38 missense variants joined with zero-shot ESM-2 masked-marginal scores."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: uniprot_accession
+        data_type: varchar
+        tests:
+          - not_null
+      - name: protein_pos
+        data_type: integer
+        tests:
+          - not_null
+      - name: ref_aa
+        data_type: varchar
+        tests:
+          - not_null
+      - name: alt_aa
+        data_type: varchar
+        tests:
+          - not_null
+      - name: hgvs_p
+        data_type: varchar
+      - name: rs_id
+        data_type: varchar
+      - name: variation_id
+        data_type: bigint
+        tests:
+          - not_null
+      - name: clinical_label
+        data_type: varchar
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['pathogenic', 'benign']
+      - name: clinical_significance_raw
+        data_type: varchar
+        tests:
+          - not_null
+      - name: review_stars
+        data_type: smallint
+        tests:
+          - not_null
+      - name: review_status
+        data_type: varchar
+      - name: phenotype_list
+        data_type: varchar
+      - name: esm2_llr
+        data_type: double
+      - name: log_p_ref
+        data_type: double
+      - name: log_p_alt
+        data_type: double
+      - name: was_windowed
+        data_type: boolean
+        tests:
+          - not_null
+      - name: is_scored
+        data_type: boolean
+        tests:
+          - not_null
+      - name: model_version
+        data_type: varchar
+
+  - name: mart_variant_benchmark
+    description: "Global and per-gene ESM-2 zero-shot ROC-AUC and PR-AUC against ClinVar."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: benchmark_scope
+        data_type: varchar
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['global', 'global_2star', 'per_gene']
+      - name: uniprot_accession
+        data_type: varchar
+        tests:
+          - not_null
+      - name: gene_symbol
+        data_type: varchar
+      - name: n_variants
+        data_type: integer
+        tests:
+          - not_null
+      - name: n_pathogenic
+        data_type: integer
+        tests:
+          - not_null
+      - name: n_benign
+        data_type: integer
+        tests:
+          - not_null
+      - name: roc_auc
+        data_type: double
+        tests:
+          - not_null
+      - name: pr_auc
+        data_type: double
+        tests:
+          - not_null
+      - name: median_llr_pathogenic
+        data_type: double
+      - name: median_llr_benign
+        data_type: double
+
+  - name: mart_variant_benchmark_curves
+    description: "Pre-binned ROC and PR curve points for ESM-2 ClinVar benchmark plotting."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: benchmark_scope
+        data_type: varchar
+        tests:
+          - not_null
+      - name: point_idx
+        data_type: integer
+        tests:
+          - not_null
+      - name: threshold_llr
+        data_type: double
+      - name: fpr
+        data_type: double
+        tests:
+          - not_null
+      - name: tpr
+        data_type: double
+        tests:
+          - not_null
+      - name: precision_val
+        data_type: double
+        tests:
+          - not_null
+      - name: recall_val
+        data_type: double
+        tests:
+          - not_null
+
+  - name: mart_druggability_transfer
+    description: "Undrugged disease targets sharing >=0.85 ESM-2 cosine similarity with Phase 3+ drugged targets."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: undrugged_accession
+        data_type: varchar
+        tests:
+          - not_null
+      - name: gene_symbol
+        data_type: varchar
+      - name: protein_name
+        data_type: varchar
+      - name: family_group
+        data_type: varchar
+      - name: pfam_id
+        data_type: varchar
+      - name: loeuf_score
+        data_type: double
+      - name: pli_score
+        data_type: double
+      - name: tissue_specificity_tau
+        data_type: double
+      - name: top_tissue
+        data_type: varchar
+      - name: is_druggable_sm
+        data_type: boolean
+      - name: is_druggable_ab
+        data_type: boolean
+      - name: has_safety_liability
+        data_type: boolean
+      - name: top_efo_id
+        data_type: varchar
+        tests:
+          - not_null
+      - name: top_disease_name
+        data_type: varchar
+      - name: top_therapeutic_area
+        data_type: varchar
+      - name: max_overall_score
+        data_type: double
+        tests:
+          - not_null
+      - name: max_genetic_score
+        data_type: double
+      - name: drugged_neighbor_accession
+        data_type: varchar
+        tests:
+          - not_null
+      - name: neighbor_gene_symbol
+        data_type: varchar
+      - name: neighbor_protein_name
+        data_type: varchar
+      - name: neighbor_pfam_id
+        data_type: varchar
+      - name: neighbor_max_phase
+        data_type: smallint
+      - name: neighbor_drug_count
+        data_type: integer
+        tests:
+          - not_null
+      - name: neighbor_top_drug_name
+        data_type: varchar
+      - name: neighbor_top_modality
+        data_type: varchar
+      - name: neighbor_top_moa
+        data_type: varchar
+      - name: neighbor_best_pchembl
+        data_type: double
+      - name: esm2_similarity
+        data_type: double
+        tests:
+          - not_null
+      - name: neighbor_rank
+        data_type: integer
+        tests:
+          - not_null
+      - name: same_pfam_family
+        data_type: boolean
+        tests:
+          - not_null
+
+  - name: mart_llm_eval_summary
+    description: "Stratified 200-protein LLM rewrite faithfulness and accessibility audit table."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: uniprot_accession
+        data_type: varchar
+        tests:
+          - unique
+          - not_null
+      - name: gene_symbol
+        data_type: varchar
+      - name: length_bucket
+        data_type: varchar
+        tests:
+          - not_null
+      - name: has_source_text
+        data_type: boolean
+        tests:
+          - not_null
+      - name: null_parity_ok
+        data_type: boolean
+        tests:
+          - not_null
+      - name: tagline_word_count
+        data_type: integer
+        tests:
+          - not_null
+      - name: tagline_length_ok
+        data_type: boolean
+        tests:
+          - not_null
+      - name: no_em_dash_ok
+        data_type: boolean
+        tests:
+          - not_null
+      - name: no_tag_leak_ok
+        data_type: boolean
+        tests:
+          - not_null
+      - name: deterministic_pass
+        data_type: boolean
+        tests:
+          - not_null
+      - name: is_faithful
+        data_type: boolean
+        tests:
+          - not_null
+      - name: is_accessible
+        data_type: boolean
+        tests:
+          - not_null
+      - name: unsupported_claims_json
+        data_type: varchar
+        tests:
+          - not_null
+      - name: rationale
+        data_type: varchar
+        tests:
+          - not_null
+      - name: eval_model_id
+        data_type: varchar
+        tests:
+          - not_null
+      - name: evaluated_at
+        data_type: timestamp with time zone
+        tests:
+          - not_null

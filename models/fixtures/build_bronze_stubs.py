@@ -109,6 +109,29 @@ write(
     "reactome/reactome_pathways.parquet",
 )
 
+# --- ClinVar ---
+write(
+    pl.DataFrame(
+        schema={
+            "variation_id": pl.Int64,
+            "rs_id": pl.String,
+            "uniprot_accession": pl.String,
+            "protein_pos": pl.Int32,
+            "ref_aa": pl.String,
+            "alt_aa": pl.String,
+            "clinical_label": pl.String,
+            "clinical_significance_raw": pl.String,
+            "review_stars": pl.Int8,
+            "review_status": pl.String,
+            "phenotype_list": pl.String,
+            "refseq_transcript": pl.String,
+            "hgvs_p": pl.String,
+            "mapping_source": pl.String,
+        }
+    ),
+    "clinvar/clinvar_variants.parquet",
+)
+
 # --- ChEMBL ---
 write(
     pl.DataFrame(
@@ -261,7 +284,31 @@ write(
             "generated_at": pl.Datetime(time_unit="us"),
         }
     ),
-    "llm/v2026_06/protein_rewrites.parquet",
+    "llm/v2026_12/protein_rewrites.parquet",
+)
+
+write(
+    pl.DataFrame(
+        schema={
+            "uniprot_accession": pl.String,
+            "gene_symbol": pl.String,
+            "length_bucket": pl.String,
+            "has_source_text": pl.Boolean,
+            "null_parity_ok": pl.Boolean,
+            "tagline_word_count": pl.Int32,
+            "tagline_length_ok": pl.Boolean,
+            "no_em_dash_ok": pl.Boolean,
+            "no_tag_leak_ok": pl.Boolean,
+            "deterministic_pass": pl.Boolean,
+            "is_faithful": pl.Boolean,
+            "is_accessible": pl.Boolean,
+            "unsupported_claims_json": pl.String,
+            "rationale": pl.String,
+            "eval_model_id": pl.String,
+            "evaluated_at": pl.Datetime(time_unit="us"),
+        }
+    ),
+    "llm/v2026_12/llm_rewrite_eval.parquet",
 )
 
 # --- ML outputs ---
@@ -286,4 +333,22 @@ write(
         }
     ),
     "ml/fact_protein_neighbor.parquet",
+)
+
+write(
+    pl.DataFrame(
+        schema={
+            "uniprot_accession": pl.String,
+            "protein_pos": pl.Int32,
+            "ref_aa": pl.String,
+            "alt_aa": pl.String,
+            "esm2_llr": pl.Float32,
+            "log_p_ref": pl.Float32,
+            "log_p_alt": pl.Float32,
+            "was_windowed": pl.Boolean,
+            "model_version": pl.String,
+            "computed_at": pl.Datetime(time_unit="us"),
+        }
+    ),
+    "ml/fact_variant_esm2_score.parquet",
 )

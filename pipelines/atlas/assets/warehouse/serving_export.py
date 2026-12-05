@@ -37,6 +37,11 @@ SERVING_TABLE_SPECS: tuple[tuple[str, str, str], ...] = (
     # 1. Omit the 1280-dim float vector from UI serving Parquet to stay compact (~19 MB total).
     ("fact_embedding", "uniprot_accession, umap_x, umap_y", "uniprot_accession"),
     ("fact_protein_neighbor", "*", "uniprot_accession, rank"),
+    ("fact_variant", "*", "uniprot_accession, protein_pos"),
+    ("mart_variant_benchmark", "*", "benchmark_scope, roc_auc DESC"),
+    ("mart_variant_benchmark_curves", "*", "benchmark_scope, point_idx"),
+    ("mart_druggability_transfer", "*", "max_overall_score DESC, esm2_similarity DESC"),
+    ("mart_llm_eval_summary", "*", "uniprot_accession"),
     ("seed_amino_acids", "*", "amino_acid_code"),
 )
 
@@ -99,6 +104,11 @@ def export_table_to_parquet(
         AssetKey("mart_atlas_points"),
         AssetKey("protein_embeddings"),
         AssetKey("protein_neighbors"),
+        AssetKey("fact_variant"),
+        AssetKey("mart_variant_benchmark"),
+        AssetKey("mart_variant_benchmark_curves"),
+        AssetKey("mart_druggability_transfer"),
+        AssetKey("mart_llm_eval_summary"),
         AssetKey("seed_amino_acids"),
     ],
     group_name="serving",

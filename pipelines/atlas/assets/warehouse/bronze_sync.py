@@ -30,6 +30,7 @@ BRONZE_SYNC_SPECS: tuple[tuple[str, str], ...] = (
     ("hpa_tissue_consensus", "hpa_tissue_consensus_raw"),
     ("gnomad", "gnomad_constraint_raw"),
     ("reactome", "reactome_pathways_raw"),
+    ("clinvar", "clinvar_variants_raw"),
     ("chembl_targets", "chembl_targets_raw"),
     ("chembl_bioactivity", "chembl_bioactivity_raw"),
     ("ot_targets", "ot_targets_raw"),

@@ -19,6 +19,8 @@ sources:
         description: "gnomAD v4.1 human gene constraint metrics (LOEUF, pLI, mis_z). Read by stg_gnomad."
       - name: reactome
         description: "Reactome human UniProt pathway memberships. Read by stg_reactome."
+      - name: clinvar
+        description: "ClinVar GRCh38 missense SNVs mapped to UniProt accessions. Read by stg_clinvar."
       - name: chembl_targets
         description: "ChEMBL UniProt-to-target ID mapping. Read by stg_chembl_targets."
       - name: chembl_bioactivity
@@ -43,6 +45,8 @@ sources:
         description: "Multi-release Open Targets drug-target clinical phase history (25.03, 25.09, 26.03)."
       - name: llm_rewrites
         description: "Claude Haiku plain-English rewrites of UniProt function text."
+      - name: llm_rewrite_eval
+        description: "200-protein stratified faithfulness and style audit for LLM rewrites."
 
   - name: ml
     description: >
@@ -53,3 +57,5 @@ sources:
         description: "ESM-2 embeddings and UMAP coordinates per protein."
       - name: fact_protein_neighbor
         description: "Top-20 precomputed ESM-2 cosine-similarity neighbors."
+      - name: fact_variant_esm2_score
+        description: "Zero-shot ESM-2 masked-marginal variant scores for ClinVar cohort."
