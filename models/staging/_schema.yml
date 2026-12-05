@@ -270,3 +270,39 @@ models:
       - name: ensembl_gene_id
         tests:
           - not_null
+
+  - name: stg_clinvar
+    description: "ClinVar GRCh38 missense variants verified against canonical UniProt reference residues."
+    columns:
+      - name: uniprot_accession
+        tests:
+          - not_null
+      - name: protein_pos
+        tests:
+          - not_null
+      - name: ref_aa
+        tests:
+          - not_null
+      - name: alt_aa
+        tests:
+          - not_null
+      - name: clinical_label
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['pathogenic', 'benign']
+
+  - name: stg_llm_rewrite_eval
+    description: "200-protein stratified faithfulness and style audit rows for LLM rewrites."
+    columns:
+      - name: uniprot_accession
+        tests:
+          - unique
+          - not_null
+      - name: deterministic_pass
+        tests:
+          - not_null
+      - name: is_faithful
+        tests:
+          - not_null

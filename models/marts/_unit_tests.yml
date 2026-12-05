@@ -160,3 +160,60 @@ unit_tests:
     expect:
       rows:
         - {chembl_id: "CHEMBL85", uniprot_accession: "P14416", standard_type: "Ki", median_pchembl: 8.5, assay_count: 2, min_ic50_nm: 1.0}
+
+  - name: test_mart_variant_benchmark_auc_math
+    description: >
+      Verify exact ROC-AUC (0.75) and PR-AUC (5/6) calculation in mart_variant_benchmark.
+    model: mart_variant_benchmark
+    given:
+      - input: ref('fact_variant')
+        rows:
+          - {uniprot_accession: "P04637", clinical_label: "pathogenic", review_stars: 2, is_scored: true, esm2_llr: -8.0}
+          - {uniprot_accession: "P04637", clinical_label: "benign", review_stars: 2, is_scored: true, esm2_llr: -4.0}
+          - {uniprot_accession: "P04637", clinical_label: "pathogenic", review_stars: 2, is_scored: true, esm2_llr: -2.0}
+          - {uniprot_accession: "P04637", clinical_label: "benign", review_stars: 2, is_scored: true, esm2_llr: 1.0}
+      - input: ref('dim_protein')
+        rows:
+          - {uniprot_accession: "P04637", gene_symbol: "TP53"}
+    expect:
+      rows:
+        - {benchmark_scope: "global", uniprot_accession: "ALL", n_variants: 4, n_pathogenic: 2, n_benign: 2, roc_auc: 0.75, pr_auc: 0.8333333333333333, median_llr_pathogenic: -5.0, median_llr_benign: -1.5}
+        - {benchmark_scope: "global_2star", uniprot_accession: "ALL", n_variants: 4, n_pathogenic: 2, n_benign: 2, roc_auc: 0.75, pr_auc: 0.8333333333333333, median_llr_pathogenic: -5.0, median_llr_benign: -1.5}
+
+  - name: test_mart_druggability_transfer_filters_and_pfam
+    description: >
+      mart_druggability_transfer retains only undrugged high-evidence proteins with >= 0.85
+      ESM-2 similarity to a Phase 3+ drugged neighbor and computes same_pfam_family.
+    model: mart_druggability_transfer
+    given:
+      - input: ref('dim_protein')
+        rows:
+          - {uniprot_accession: "P_UND", gene_symbol: "G_UND", protein_name: "Undrugged", family_group: "Kinases", pfam_id: "PF00069", loeuf_score: 0.3, pli_score: 0.9, tissue_specificity_tau: 0.8, top_tissue: "brain", is_druggable_sm: true, is_druggable_ab: false, has_safety_liability: false}
+          - {uniprot_accession: "P_DRG", gene_symbol: "G_DRG", protein_name: "Drugged", family_group: "Kinases", pfam_id: "PF00069", loeuf_score: 0.4, pli_score: 0.8, tissue_specificity_tau: 0.5, top_tissue: "liver", is_druggable_sm: true, is_druggable_ab: false, has_safety_liability: false}
+          - {uniprot_accession: "P_LOW", gene_symbol: "G_LOW", protein_name: "LowSim", family_group: "Kinases", pfam_id: "PF00069", loeuf_score: 0.4, pli_score: 0.8, tissue_specificity_tau: 0.5, top_tissue: "liver", is_druggable_sm: true, is_druggable_ab: false, has_safety_liability: false}
+      - input: ref('fact_protein_disease')
+        rows:
+          - {uniprot_accession: "P_UND", efo_id: "EFO_1", overall_score: 0.65}
+      - input: ref('dim_disease')
+        rows:
+          - {efo_id: "EFO_1", disease_name: "melanoma", therapeutic_area: "cancer"}
+      - input: ref('fact_protein_disease_evidence')
+        rows:
+          - {uniprot_accession: "P_UND", efo_id: "EFO_1", genetic_score: 0.50}
+      - input: ref('fact_drug_target_disease')
+        rows:
+          - {chembl_id: "CHEMBL1", uniprot_accession: "P_DRG", efo_id: "EFO_1", mechanism_of_action: "Kinase inhibitor"}
+          - {chembl_id: "CHEMBL1", uniprot_accession: "P_LOW", efo_id: "EFO_1", mechanism_of_action: "Kinase inhibitor"}
+      - input: ref('dim_drug')
+        rows:
+          - {chembl_id: "CHEMBL1", drug_name: "Imatinib", max_phase: 4, modality: "Small molecule"}
+      - input: ref('fact_bioactivity')
+        rows:
+          - {chembl_id: "CHEMBL1", uniprot_accession: "P_DRG", median_pchembl: 8.2}
+      - input: source('ml', 'fact_protein_neighbor')
+        rows:
+          - {uniprot_accession: "P_UND", neighbor_accession: "P_DRG", similarity: 0.875, rank: 1}
+          - {uniprot_accession: "P_UND", neighbor_accession: "P_LOW", similarity: 0.75, rank: 2}
+    expect:
+      rows:
+        - {undrugged_accession: "P_UND", drugged_neighbor_accession: "P_DRG", neighbor_gene_symbol: "G_DRG", esm2_similarity: 0.875, same_pfam_family: true, neighbor_best_pchembl: 8.2}

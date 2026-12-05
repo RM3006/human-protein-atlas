@@ -25,6 +25,9 @@ ICEBERG_CHECK_TARGETS: tuple[tuple[str, str], ...] = (
     ("hpa_tissue_consensus_raw", "hpa_tissue_consensus"),
     ("gnomad_constraint_raw", "gnomad"),
     ("reactome_pathways_raw", "reactome"),
+    ("clinvar_variants_raw", "clinvar"),
+    ("clinvar_esm2_scores", "clinvar_esm2_scores"),
+    ("llm_rewrite_eval", "llm_rewrite_eval"),
     ("chembl_targets_raw", "chembl_targets"),
     ("chembl_bioactivity_raw", "chembl_bioactivity"),
     ("ot_targets_raw", "ot_targets"),
@@ -203,8 +206,42 @@ def check_fact_protein_disease_mapping_coverage() -> AssetCheckResult:
     )
 
 
+@asset_check(
+    asset=AssetKey("mart_variant_benchmark"),
+    name="check_esm2_clinvar_benchmark_auroc",
+    description="Verify global ESM-2 ClinVar zero-shot ROC-AUC meets >= 0.80 quality bar.",
+)
+def check_esm2_clinvar_benchmark_auroc() -> AssetCheckResult:
+    """Validate global ESM-2 ClinVar ROC-AUC and PR-AUC in mart_variant_benchmark."""
+    token = os.environ["MOTHERDUCK_TOKEN"]
+    conn = duckdb.connect(f"md:atlas?motherduck_token={token}")
+    try:
+        row = conn.execute(
+            "SELECT n_variants, roc_auc, pr_auc "
+            "FROM mart_variant_benchmark "
+            "WHERE benchmark_scope = 'global' AND uniprot_accession = 'ALL'"
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if row is None:
+        return AssetCheckResult(
+            passed=False, metadata={"reason": MetadataValue.text("missing_row")}
+        )
+    n_variants, roc_auc, pr_auc = int(row[0]), float(row[1]), float(row[2])
+    return AssetCheckResult(
+        passed=n_variants >= 10_000 and roc_auc >= 0.80,
+        metadata={
+            "n_variants": MetadataValue.int(n_variants),
+            "roc_auc": MetadataValue.float(round(roc_auc, 4)),
+            "pr_auc": MetadataValue.float(round(pr_auc, 4)),
+        },
+    )
+
+
 all_asset_checks: list[AssetChecksDefinition] = [
     *iceberg_snapshot_checks,
     check_dim_protein_quality_gate,
     check_fact_protein_disease_mapping_coverage,
+    check_esm2_clinvar_benchmark_auroc,
 ]

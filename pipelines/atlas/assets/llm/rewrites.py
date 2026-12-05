@@ -1,23 +1,19 @@
-"""Dagster asset: Claude Haiku batch rewrites of UniProt function text.
+"""Dagster asset: Claude Haiku 5.5 batch rewrites of UniProt function text.
 
-Reads every protein from MotherDuck dim_protein, submits function_raw to the
-Anthropic Messages Batch API (Claude Haiku), and writes plain-English rewrites
-as Parquet to R2. dbt's stg_llm_rewrites model then reads this Parquet;
-dim_protein picks up function_friendly and tagline via COALESCE, giving the
-hand-curated editorial seed priority over these LLM outputs.
+Reads every protein from MotherDuck ``stg_uniprot``, submits ``function_raw``
+to the Anthropic Messages Batch API using forced Tool Use, and writes plain-text
+mechanistic rewrites and taglines to Bronze Iceberg and MotherDuck. dbt's
+``stg_llm_rewrites`` model then reads this table; ``dim_protein`` picks up
+``function_friendly`` and ``tagline`` via ``COALESCE``, giving the hand-curated
+editorial seed priority over these LLM outputs.
 
-Produces: atlas-raw/llm/v2026_06/protein_rewrites.parquet in R2.
-Depends on: dim_protein in MotherDuck (uniprot_accession, gene_symbol, protein_name, function_raw).
-Lands at: R2 bucket atlas-raw, key llm/v2026_06/protein_rewrites.parquet.
-
-Workflow: run this asset BEFORE running `dbt run`, so stg_llm_rewrites has data to read.
+Produces: ``bronze.llm_rewrites`` in R2 Iceberg and MotherDuck.
+Depends on: ``stg_uniprot`` in MotherDuck.
+Lands at: ``bronze.llm_rewrites`` (R2 Iceberg + MotherDuck); read by ``stg_llm_rewrites``.
 """
 
-# Omit 'from __future__ import annotations' — same Dagster 1.13.7 annotation
-# bug prevention as embeddings.py: PEP 563 lazy strings break inspect.signature
-# when context is the only parameter.
+# 1. Omit 'from __future__ import annotations' to preserve Dagster runtime type hints.
 
-import json
 import os
 import tempfile
 import time
@@ -34,38 +30,72 @@ from atlas.logging import logger
 from atlas.resources.iceberg import IcebergResource
 from atlas.resources.r2 import R2Resource
 
-MODEL_ID = "claude-haiku-4-5-20251001"
-LLM_VERSION = "2026_06"
+MODEL_ID = "claude-haiku-5-5"
+LLM_VERSION = "2026_12"
 R2_KEY = f"llm/v{LLM_VERSION}/protein_rewrites.parquet"
 MAX_BATCH_SIZE = 10_000
 MAX_TOKENS_PER_REQUEST = 600
-POLL_INTERVAL_SECONDS = 60
+POLL_INTERVAL_SECONDS = 15
 
 R2_KEY_TEST = f"llm/v{LLM_VERSION}/protein_rewrites_test.parquet"
 R2_CHECKPOINT_KEY = f"llm/v{LLM_VERSION}/batch_checkpoint.json"
 R2_CHECKPOINT_KEY_TEST = f"llm/v{LLM_VERSION}/batch_checkpoint_test.json"
 
+REWRITE_TOOL_NAME = "record_protein_rewrite"
+
+REWRITE_TOOL: dict[str, Any] = {
+    "name": REWRITE_TOOL_NAME,
+    "description": "Record the grounded mechanistic summary and tagline for one human protein.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "function_friendly": {
+                "type": ["string", "null"],
+                "description": (
+                    "2-3 plain-English sentences for someone with no biology background, "
+                    "starting with a complete sentence naming the gene or protein, or null if "
+                    "source text is missing."
+                ),
+            },
+            "tagline": {
+                "type": ["string", "null"],
+                "description": (
+                    "One punchy, jargon-free sentence (<=20 words) explaining what this protein "
+                    "does in everyday terms, or null if source text is missing."
+                ),
+            },
+        },
+        "required": ["function_friendly", "tagline"],
+        "additionalProperties": False,
+    },
+}
+
 
 class RewritesConfig(Config):
     limit: int | None = None  # if set, process only the first N proteins (smoke test)
-    force: bool = False  # bypass idempotency check and regenerate even if R2 key exists
+    force: bool = False  # bypass idempotency check and regenerate even if table exists
 
 
 SYSTEM_PROMPT = (
-    "You rewrite UniProt function annotations into accessible English for a protein atlas.\n\n"
-    "Rules — follow every one without exception:\n"
-    "1. Do not invent any biological claim absent from the source text.\n"
-    "2. If the source text is missing or empty, "
-    'return {"function_friendly": null, "tagline": null}.\n'
-    "3. function_friendly: 2–3 plain-English sentences.\n"
-    "   Explain what the protein does in the body.\n"
-    "   Gloss any jargon immediately. Assume the reader has high-school biology.\n"
-    "4. tagline: one punchy sentence, ≤20 words, capturing the single most memorable role.\n"
-    "5. Never use double quotation marks inside the function_friendly or tagline text"
-    " — they break JSON parsing. For emphasis or naming (e.g. a state, mode, or nickname),"
-    " use single quotes ('like this') or rephrase without quotation marks entirely.\n"
-    '6. Return ONLY valid JSON with exactly two keys: "function_friendly" and "tagline".'
-    " No markdown, no preamble."
+    "You explain what human proteins do for curious readers with NO biology background.\n\n"
+    "Rules (follow every one without exception):\n"
+    "1. Grounding: Only state biological facts present in the source text; never invent "
+    "diseases, drugs, or roles. Strip UniProt tags like (PubMed:...) or {ECO:...}.\n"
+    "2. Missing source: If the source text is missing or empty, call record_protein_rewrite "
+    "with null for both fields.\n"
+    "3. Zero unglossed jargon: Write in everyday English. Never list protein/pathway acronyms "
+    "(like STAT5, PLCG2, BLNK, GRB2, H2BS6ADPr) or technical terms (like erythropoiesis, "
+    "morphogenesis, phosphorylates, autophosphorylation) without immediately translating them "
+    "into plain words (for example: 'red blood cell production', 'switches on by adding a "
+    "chemical tag', 'cell growth signal'). Focus on the 1-2 main jobs in the body.\n"
+    "4. function_friendly: Write 2-3 clear, complete sentences starting with the gene or "
+    "protein name (for example: 'JAK2 is a relay switch inside cells that...'). Use simple "
+    "analogies like switch, sensor, gate, scaffold, or repair crew when helpful.\n"
+    "5. tagline: Write one memorable, jargon-free sentence (at most 20 words) that tells a "
+    "non-scientist what this protein actually does for the body.\n"
+    "6. Punctuation: Never use em dashes (the character '—') anywhere in function_friendly "
+    "or tagline. Use commas, colons, semicolons, or parentheses instead.\n"
+    "7. Output: Always submit your answer by calling the record_protein_rewrite tool."
 )
 
 
@@ -88,31 +118,37 @@ def build_prompt(
     return "\n".join(parts)
 
 
-def parse_rewrite(text: str) -> tuple[str | None, str | None]:
-    """Parse the JSON response from Haiku into (function_friendly, tagline).
+def parse_tool_rewrite(content_blocks: Any) -> tuple[str | None, str | None]:
+    """Extract ``(function_friendly, tagline)`` from Anthropic ``tool_use`` content blocks.
 
-    Handles markdown-fenced JSON (```json...```) by extracting the {…} object.
-    Returns (None, None) on any parse failure — never raises.
+    Accepts either SDK content objects or plain dictionaries; returns ``(None, None)``
+    when no matching ``record_protein_rewrite`` tool block is present.
     """
-    cleaned = text.strip()
-    # Extract the JSON object directly — handles plain JSON and ```json fences.
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start == -1 or end == -1 or end < start:
+    if not content_blocks:
         return None, None
-    try:
-        raw: Any = json.loads(cleaned[start : end + 1])
-    except (json.JSONDecodeError, ValueError):
-        return None, None
-    if not isinstance(raw, dict):
-        return None, None
-    data = cast(dict[str, object], raw)
-    ff = data.get("function_friendly")
-    tl = data.get("tagline")
-    return (
-        ff if isinstance(ff, str) else None,
-        tl if isinstance(tl, str) else None,
-    )
+
+    for block in content_blocks:
+        if isinstance(block, dict):
+            block_dict = cast(dict[str, Any], block)
+            block_type: Any = block_dict.get("type")
+            block_name: Any = block_dict.get("name")
+            raw_input: Any = block_dict.get("input")
+        else:
+            block_type = getattr(block, "type", None)
+            block_name = getattr(block, "name", None)
+            raw_input = getattr(block, "input", None)
+        if block_type != "tool_use" or block_name != REWRITE_TOOL_NAME:
+            continue
+        if not isinstance(raw_input, dict):
+            return None, None
+        data = cast(dict[str, object], raw_input)
+        ff = data.get("function_friendly")
+        tl = data.get("tagline")
+        return (
+            ff if isinstance(ff, str) and ff.strip() else None,
+            tl if isinstance(tl, str) and tl.strip() else None,
+        )
+    return None, None
 
 
 def build_rewrite_df(
@@ -139,7 +175,7 @@ def _submit_batch(
     client: anthropic.Anthropic,
     proteins: list[tuple[str, str | None, str | None, str | None]],
 ) -> str:
-    """Submit one Anthropic batch (≤10 k requests). Returns the batch ID."""
+    """Submit one Anthropic batch (<=10k requests) with forced Tool Use. Returns batch ID."""
     requests: list[Any] = [
         {
             "custom_id": accession,
@@ -147,6 +183,8 @@ def _submit_batch(
                 "model": MODEL_ID,
                 "max_tokens": MAX_TOKENS_PER_REQUEST,
                 "system": SYSTEM_PROMPT,
+                "tools": [REWRITE_TOOL],
+                "tool_choice": {"type": "tool", "name": REWRITE_TOOL_NAME},
                 "messages": [
                     {
                         "role": "user",
@@ -157,7 +195,7 @@ def _submit_batch(
         }
         for accession, gene_symbol, protein_name, function_raw in proteins
     ]
-    batch = client.beta.messages.batches.create(  # pyright: ignore[reportUnknownMemberType]
+    batch = client.messages.batches.create(  # pyright: ignore[reportUnknownMemberType]
         requests=requests
     )
     return str(batch.id)  # pyright: ignore[reportUnknownMemberType]
@@ -170,7 +208,7 @@ def _poll_until_done(
 ) -> None:
     """Block, polling every POLL_INTERVAL_SECONDS until the batch reaches 'ended'."""
     while True:
-        batch: Any = client.beta.messages.batches.retrieve(batch_id)  # pyright: ignore[reportUnknownMemberType]
+        batch: Any = client.messages.batches.retrieve(batch_id)  # pyright: ignore[reportUnknownMemberType]
         status: str = batch.processing_status
         counts: Any = batch.request_counts
         context.log.info(
@@ -192,13 +230,11 @@ def _collect_results(
 ) -> dict[str, tuple[str | None, str | None]]:
     """Stream completed batch results. Returns {accession: (function_friendly, tagline)}."""
     results: dict[str, tuple[str | None, str | None]] = {}
-    for item in client.beta.messages.batches.results(batch_id):  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    for item in client.messages.batches.results(batch_id):  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
         result: Any = item.result  # pyright: ignore[reportUnknownMemberType]
         accession: str = item.custom_id  # pyright: ignore[reportUnknownMemberType]
         if result.type == "succeeded":
-            content: Any = result.message.content
-            text: str = content[0].text if content else ""
-            results[accession] = parse_rewrite(text)
+            results[accession] = parse_tool_rewrite(result.message.content)
         else:
             logger.warning("Batch item %s result type=%s", accession, result.type)
             results[accession] = (None, None)
@@ -235,7 +271,7 @@ def protein_llm_rewrites(
     r2: R2Resource,
     iceberg: IcebergResource,
 ) -> MaterializeResult[Any]:
-    """Plain-English rewrites of UniProt function text for all stg_uniprot rows.
+    """Mechanistic rewrites of UniProt function text for all stg_uniprot rows.
 
     Produces: ``bronze.llm_rewrites`` in R2 Iceberg and MotherDuck ``bronze.llm_rewrites``.
     Depends on: ``stg_uniprot`` in MotherDuck (must exist before this asset runs).
@@ -296,12 +332,12 @@ def protein_llm_rewrites(
     ]
 
     if config.limit is not None:
-        proteins = proteins[: config.limit]
-        context.log.info("Smoke-test mode: limiting to %d proteins", config.limit)
+        # 2. In smoke-test mode, pick proteins with function_raw so all rows hit the LLM.
+        populated = [p for p in proteins if p[3] is not None]
+        proteins = populated[: config.limit]
+        context.log.info("Smoke-test mode: limiting to %d proteins with function_raw", config.limit)
 
-    # Skip proteins with no function_raw — the LLM would return null for them anyway.
-    # Pre-populate their results so they flow through to the 'No information available'
-    # fallback in dim_protein without burning API quota.
+    # 3. Skip proteins with no function_raw so null outputs do not burn API quota.
     to_submit = [p for p in proteins if p[3] is not None]
     n_skipped = len(proteins) - len(to_submit)
     if n_skipped:
@@ -311,7 +347,7 @@ def protein_llm_rewrites(
 
     client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
 
-    # Split into batches of MAX_BATCH_SIZE (Anthropic limit: 10 k per batch).
+    # 4. Submit batches of MAX_BATCH_SIZE (Anthropic limit: 10k per batch).
     chunks = [to_submit[i : i + MAX_BATCH_SIZE] for i in range(0, len(to_submit), MAX_BATCH_SIZE)]
     batch_ids: list[str] = []
     for chunk_idx, chunk in enumerate(chunks):
@@ -325,8 +361,7 @@ def protein_llm_rewrites(
         )
         batch_ids.append(batch_id)
 
-    # Persist batch IDs to R2 before polling. If the Parquet write later fails,
-    # results stay retrievable from the Anthropic API for 29 days using these IDs.
+    # 5. Persist batch IDs to R2 before polling so results remain recoverable for 29 days.
     checkpoint_key = R2_CHECKPOINT_KEY if config.limit is None else R2_CHECKPOINT_KEY_TEST
     r2.write_json(
         {"batch_ids": batch_ids, "submitted_at": datetime.now(UTC).isoformat()},
@@ -334,12 +369,10 @@ def protein_llm_rewrites(
     )
     context.log.info("Batch checkpoint written to R2 key %s", checkpoint_key)
 
-    # Poll all batches until done.
+    # 6. Poll and collect results from all batches.
     for batch_id in batch_ids:
         _poll_until_done(client, batch_id, context)
 
-    # Collect results from all batches.
-    # Seed with NULLs for skipped proteins (no function_raw) — they were never submitted.
     all_results: dict[str, tuple[str | None, str | None]] = {
         p[0]: (None, None) for p in proteins if p[3] is None
     }
@@ -376,7 +409,7 @@ def protein_llm_rewrites(
             }
         )
 
-    # 2. Commit full rewrites to Bronze Iceberg and sync into MotherDuck bronze.llm_rewrites.
+    # 7. Commit full rewrites to Bronze Iceberg and sync into MotherDuck bronze.llm_rewrites.
     snapshot_id = iceberg.write_table(df, "llm_rewrites", release=LLM_VERSION)
     try:
         _write_motherduck_bronze_rewrites(conn, df)
