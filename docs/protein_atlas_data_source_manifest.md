@@ -15,7 +15,7 @@ A reviewer reading the repo will look for exactly this document. Having it is th
 
 ---
 
-## The seven active sources at a glance
+## The eight active sources at a glance
 
 | # | Source | What it adds to the atlas | Access | Format | License |
 |---|---|---|---|---|---|
@@ -28,11 +28,11 @@ A reviewer reading the repo will look for exactly this document. Having it is th
 | 7 | **Reactome** | Human protein-to-pathway memberships | Bulk download | TSV | CC0 |
 | 8 | **ClinVar** (`2026-11-30`) | GRCh38 missense pathogenic/benign clinical variants | Bulk FTP (`variant_summary.txt.gz`) + UniProt ID mapping | TSV (gzipped) | Public domain |
 
-**Anchor identifier across all seven: the UniProt accession** (e.g., `P01308` for insulin). Every other source either uses this directly or joins deterministically through UniProt's `ensembl_gene_id` / `string_protein_id` mappings (never on gene symbol).
+**Anchor identifier across all eight: the UniProt accession** (e.g., `P01308` for insulin). Every other source either uses this directly or joins deterministically through UniProt's `ensembl_gene_id` / `string_protein_id` / `idmapping` keys (never on gene symbol).
 
 ---
 
-## How the seven sources connect
+## How the eight sources connect
 
 ```
                           ┌────────────────────────────┐
@@ -516,6 +516,7 @@ All 18 Gold tables enforce `contract: enforced: true` in `models/marts/_schema.y
 | Open Targets | Quarterly | Full reload of active 26.03+ datasets + sequential `dbt snapshot` steps for history |
 | ChEMBL | Semi-annual / annual | Full local DuckDB-filtered extract (`chembl_targets_raw`, `chembl_bioactivity_raw`) |
 | gnomAD / Reactome | Per upstream release | Full reload (`gnomad_constraint_raw`, `reactome_pathways_raw`) + sync |
+| ClinVar | Monthly / quarterly | Full reload (`clinvar_variants_raw`) + `bronze/clinvar` sync + `clinvar_esm2_scores` |
 | Embeddings (ESM-2) | On protein add / model bump | Modal batch run (`protein_embeddings`) + `protein_neighbors` recompute |
 
 ### Refresh checklist
@@ -530,7 +531,7 @@ All 18 Gold tables enforce `contract: enforced: true` in `models/marts/_schema.y
 
 ## License summary
 
-Sources: UniProt (CC-BY 4.0) · STRING-DB (CC-BY 4.0) · Human Protein Atlas (CC-BY-SA 3.0) · Open Targets (CC0) · ChEMBL (CC-BY-SA 3.0) · gnomAD (ODbL / CC-BY 4.0) · Reactome (CC0).
+Sources: UniProt (CC-BY 4.0) · STRING-DB (CC-BY 4.0) · Human Protein Atlas (CC-BY-SA 3.0) · Open Targets (CC0) · ChEMBL (CC-BY-SA 3.0) · gnomAD (ODbL / CC-BY 4.0) · Reactome (CC0) · ClinVar (Public domain).
 
 ---
 
