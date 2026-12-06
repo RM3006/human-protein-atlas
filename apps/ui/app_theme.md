@@ -12,15 +12,15 @@ The canonical, code-enforced design system lives in:
 | Token | Hex | Role |
 |---|---|---|
 | `canvas_bg` | `#FFFFFF` | Page canvas |
-| `surface_bg` | `#F5F5F7` | Tonal cards, filter bar, table headers |
-| `hover_bg` | `#E8E8ED` | Interactive hover fill |
+| `surface_bg` | `#F5F5F7` | Tonal cards, KPI tiles, table headers, methodology notes |
+| `hover_bg` | `#E8E8ED` | Filter tray fill and interactive hover fill (with `#FFFFFF` controls inside) |
 | `border_subtle` | `#D2D2D7` | Internal dividers, table rules, chart gridlines |
 | `border_strong` / `ink_secondary` | `#515154` | Active outlines, axis spines, secondary labels |
 | `ink_primary` / `accent_primary` | `#1D1D1F` | Headings, body copy, KPI values, active controls |
 | `accent_hover` | `#3A3A3D` | Primary button hover |
 | `ink_muted` | `#6E6E73` | Captions, `UPPERCASE` `11px` eyebrows, axis ticks |
 | `tour_bg` / `tour_ink` / `tour_muted` | `#111111` / `#FFFFFF` / `#D2D2D7` | Inverted ribbon reserved strictly for the Guided Tour |
-| `disclosure_bg` / `disclosure_accent` | `#F5F5F7` / `#515154` | Quiet tonal scientific caveats (`2px` left rule) |
+| `disclosure_bg` | `#F5F5F7` | Quiet borderless tonal scientific caveats (zero `border-left` stripes) |
 
 ## Semantic Data Colors (1 Meaning Per Hue)
 

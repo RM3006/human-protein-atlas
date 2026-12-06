@@ -12,12 +12,13 @@ sessions stay thread-safe without a global query lock.
 
 import hashlib
 import json
+import math
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import boto3
 import duckdb
@@ -133,7 +134,12 @@ def connect_serving(
             raise ValueError("MOTHERDUCK_TOKEN is required when DATA_BACKEND=motherduck.")
         return connect_motherduck(token)
 
-    # 2. Download Gold Parquet snapshots from R2 and mount them in local DuckDB.
+    # 2. Allow direct local Parquet directory mounting during offline development.
+    local_dir = secret_lookup("ATLAS_LOCAL_PARQUET_DIR")
+    if backend == "r2_parquet" and local_dir:
+        return connect_local_parquet(Path(local_dir))
+
+    # 3. Download Gold Parquet snapshots from R2 and mount them in local DuckDB.
     if backend == "r2_parquet":
         target_dir = cache_dir or (Path(tempfile.gettempdir()) / "atlas_serving_v2")
         download_serving_parquets(
@@ -419,3 +425,345 @@ def find_neighbors(
         }
         for r in rows
     ]
+
+
+# ---------------------------------------------------------------------------
+# v2 Target Intelligence Workbench Queries (Page 1 & Shared Catalogs)
+# ---------------------------------------------------------------------------
+
+ClinicalStatusFilter = Literal["all", "no_ph3plus", "no_clinical"]
+
+SM_TRACTABILITY_TIERS: tuple[str, ...] = (
+    "Clinical Precedence",
+    "Discovery Precedence",
+    "Predicted Tractable",
+    "None",
+)
+
+AB_TRACTABILITY_TIERS: tuple[str, ...] = (
+    "Clinical Precedence",
+    "Predicted High-Conf Surface/Secreted",
+    "Predicted Med/Low-Conf",
+    "None",
+)
+
+_DISCOVERY_NUMERIC_FIELDS: frozenset[str] = frozenset(
+    {
+        "overall_score",
+        "genetic_score",
+        "somatic_score",
+        "known_drug_score",
+        "functional_score",
+        "animal_model_score",
+        "rna_score",
+        "literature_score",
+        "pathway_score",
+        "loeuf_score",
+        "pli_score",
+        "max_tissue_ntpm",
+        "tissue_specificity_tau",
+        "nearest_drugged_neighbor_sim",
+    }
+)
+
+_DISCOVERY_COLUMNS_SQL = """
+    uniprot_accession,
+    gene_symbol,
+    protein_name,
+    family_group,
+    efo_id,
+    disease_name,
+    therapeutic_area,
+    overall_score,
+    genetic_score,
+    somatic_score,
+    known_drug_score,
+    functional_score,
+    animal_model_score,
+    rna_score,
+    literature_score,
+    pathway_score,
+    chembl_target_id,
+    pdb_count,
+    has_experimental_structure,
+    loeuf_score,
+    pli_score,
+    max_tissue_ntpm,
+    tissue_specificity_tau,
+    top_tissue,
+    is_vital_organ_top_tissue,
+    subcellular_compartment,
+    sm_tractability_tier,
+    ab_tractability_tier,
+    has_protac_tractability,
+    has_other_clinical_modality,
+    is_druggable_sm,
+    is_druggable_ab,
+    has_safety_liability,
+    total_partners,
+    total_diseases,
+    total_drugs_any_phase,
+    total_drugs_phase3plus,
+    max_drug_phase,
+    top_action_type,
+    nearest_drugged_neighbor_sim
+"""
+
+
+def _coerce_float(value: Any) -> float | None:
+    """Coerce DuckDB Decimal or float values to native finite Python floats."""
+    if value is None:
+        return None
+    numeric = float(value)
+    if math.isnan(numeric) or math.isinf(numeric):
+        return None
+    return numeric
+
+
+def fetch_workbench_summary(conn: duckdb.DuckDBPyConnection) -> dict[str, int]:
+    """Return uncapped proteome-wide entity counts for workbench orientation."""
+    sql = """
+    SELECT
+        (SELECT COUNT(*) FROM dim_protein) AS total_proteins,
+        (SELECT COUNT(*) FROM dim_disease) AS total_diseases,
+        (SELECT COUNT(*) FROM dim_drug) AS total_drugs,
+        (SELECT COUNT(*) FROM mart_target_prioritization) AS total_associations
+    """
+    with _query_cursor(conn) as cursor:
+        row = cursor.execute(sql).fetchone()
+    if row is None:
+        return {
+            "total_proteins": 0,
+            "total_diseases": 0,
+            "total_drugs": 0,
+            "total_associations": 0,
+        }
+    return {
+        "total_proteins": int(row[0]),
+        "total_diseases": int(row[1]),
+        "total_drugs": int(row[2]),
+        "total_associations": int(row[3]),
+    }
+
+
+def fetch_discovery_filter_options(
+    conn: duckdb.DuckDBPyConnection, *, max_diseases: int = 2500
+) -> dict[str, Any]:
+    """Return sorted filter option lists for Page 1 Target Discovery controls."""
+    diseases_sql = """
+    SELECT
+        efo_id,
+        disease_name,
+        therapeutic_area,
+        ANY_VALUE(therapeutic_areas) AS therapeutic_areas,
+        COUNT(*) AS target_count
+    FROM mart_target_prioritization
+    GROUP BY efo_id, disease_name, therapeutic_area
+    ORDER BY target_count DESC, disease_name ASC
+    LIMIT ?
+    """
+    areas_sql = """
+    SELECT DISTINCT area
+    FROM dim_disease, UNNEST(therapeutic_areas) AS t(area)
+    WHERE area IS NOT NULL AND TRIM(area) <> ''
+    ORDER BY area ASC
+    """
+    tissues_sql = """
+    SELECT DISTINCT top_tissue
+    FROM dim_protein
+    WHERE top_tissue IS NOT NULL AND TRIM(top_tissue) <> ''
+    ORDER BY top_tissue ASC
+    """
+    with _query_cursor(conn) as cursor:
+        disease_rows = cursor.execute(diseases_sql, [max_diseases]).fetchall()
+        area_rows = cursor.execute(areas_sql).fetchall()
+        tissue_rows = cursor.execute(tissues_sql).fetchall()
+
+    return {
+        "diseases": [
+            {
+                "efo_id": str(r[0]),
+                "disease_name": str(r[1]),
+                "therapeutic_area": str(r[2]) if r[2] is not None else None,
+                "therapeutic_areas": list(r[3]) if r[3] is not None else [],
+                "target_count": int(r[4]),
+            }
+            for r in disease_rows
+        ],
+        "therapeutic_areas": [str(r[0]) for r in area_rows],
+        "tissues": [str(r[0]) for r in tissue_rows],
+        "ab_tiers": list(AB_TRACTABILITY_TIERS),
+        "sm_tiers": list(SM_TRACTABILITY_TIERS),
+    }
+
+
+def fetch_discovery_targets(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    efo_id: str | None = None,
+    therapeutic_area: str | None = None,
+    top_tissue: str | None = None,
+    ab_tiers: Sequence[str] = (),
+    sm_tiers: Sequence[str] = (),
+    clinical_status: ClinicalStatusFilter = "all",
+    evidence_mode: Literal["human_genetics", "overall"] = "human_genetics",
+    search_term: str | None = None,
+    limit: int = 2000,
+) -> tuple[list[dict[str, Any]], int]:
+    """Query mart_target_prioritization with multi-label area and white-space filters.
+
+    Returns ``(rows, total_matching_targets)``. When ``efo_id`` is omitted, collapses
+    multi-disease matches to one highest-evidence row per ``uniprot_accession``.
+    """
+    where_clauses: list[str] = []
+    params: list[Any] = []
+
+    # 1. Build parameterized predicates for every active discovery filter.
+    if efo_id:
+        where_clauses.append("efo_id = ?")
+        params.append(efo_id)
+    if therapeutic_area:
+        where_clauses.append("list_contains(therapeutic_areas, ?)")
+        params.append(therapeutic_area)
+    if top_tissue:
+        where_clauses.append("top_tissue = ?")
+        params.append(top_tissue)
+    if ab_tiers:
+        placeholders = ", ".join("?" for _ in ab_tiers)
+        where_clauses.append(f"ab_tractability_tier IN ({placeholders})")
+        params.extend(ab_tiers)
+    if sm_tiers:
+        placeholders = ", ".join("?" for _ in sm_tiers)
+        where_clauses.append(f"sm_tractability_tier IN ({placeholders})")
+        params.extend(sm_tiers)
+    if clinical_status == "no_ph3plus":
+        where_clauses.append("total_drugs_phase3plus = 0")
+    elif clinical_status == "no_clinical":
+        where_clauses.append("total_drugs_any_phase = 0")
+    if search_term and search_term.strip():
+        like_term = f"%{search_term.strip()}%"
+        where_clauses.append(
+            "(gene_symbol ILIKE ? OR uniprot_accession ILIKE ? OR protein_name ILIKE ?)"
+        )
+        params.extend([like_term, like_term, like_term])
+
+    where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
+    # 2. Choose primary evidence ordering expression matching the user toggle.
+    if evidence_mode == "human_genetics":
+        order_expr = (
+            "(COALESCE(genetic_score, 0.0) + COALESCE(somatic_score, 0.0)) DESC, overall_score DESC"
+        )
+    else:
+        order_expr = (
+            "overall_score DESC, (COALESCE(genetic_score, 0.0) + COALESCE(somatic_score, 0.0)) DESC"
+        )
+
+    # 3. Collapse to one strongest disease association per protein when no disease is fixed.
+    if efo_id:
+        sql = f"""
+        SELECT
+            {_DISCOVERY_COLUMNS_SQL},
+            COUNT(*) OVER () AS _total_matches
+        FROM mart_target_prioritization
+        {where_sql}
+        ORDER BY {order_expr}, uniprot_accession ASC
+        LIMIT ?
+        """
+    else:
+        sql = f"""
+        WITH deduped AS (
+            SELECT
+                {_DISCOVERY_COLUMNS_SQL}
+            FROM mart_target_prioritization
+            {where_sql}
+            QUALIFY ROW_NUMBER() OVER (
+                PARTITION BY uniprot_accession
+                ORDER BY {order_expr}, efo_id ASC
+            ) = 1
+        )
+        SELECT
+            *,
+            COUNT(*) OVER () AS _total_matches
+        FROM deduped
+        ORDER BY {order_expr}, uniprot_accession ASC
+        LIMIT ?
+        """
+    params.append(limit)
+
+    with _query_cursor(conn) as cursor:
+        res = cursor.execute(sql, params)
+        columns = [desc[0] for desc in res.description]
+        raw_rows = res.fetchall()
+
+    if not raw_rows:
+        return [], 0
+
+    total_idx = columns.index("_total_matches")
+    total_matches = int(raw_rows[0][total_idx])
+    out_cols = [col for col in columns if col != "_total_matches"]
+
+    records: list[dict[str, Any]] = []
+    for raw in raw_rows:
+        record: dict[str, Any] = {}
+        for idx, col in enumerate(columns):
+            if col == "_total_matches":
+                continue
+            val = raw[idx]
+            record[col] = _coerce_float(val) if col in _DISCOVERY_NUMERIC_FIELDS else val
+        records.append({col: record[col] for col in out_cols})
+
+    return records, total_matches
+
+
+def fetch_target_comparison_details(
+    conn: duckdb.DuckDBPyConnection, accessions: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """Fetch supplemental protein and safety details for side-by-side target comparison."""
+    unique_accs = list(dict.fromkeys(acc for acc in accessions if acc))
+    if not unique_accs:
+        return {}
+
+    placeholders = ", ".join("?" for _ in unique_accs)
+    sql = f"""
+    WITH safety_counts AS (
+        SELECT uniprot_accession, COUNT(*) AS safety_liability_count
+        FROM fact_target_safety
+        WHERE uniprot_accession IN ({placeholders})
+        GROUP BY uniprot_accession
+    ),
+    drug_warnings AS (
+        SELECT
+            fdt.uniprot_accession,
+            BOOL_OR(d.has_been_withdrawn) AS has_withdrawn_drug,
+            BOOL_OR(d.has_black_box_warning) AS has_black_box_drug
+        FROM fact_drug_target_disease fdt
+        INNER JOIN dim_drug d ON fdt.chembl_id = d.chembl_id
+        WHERE fdt.uniprot_accession IN ({placeholders})
+        GROUP BY fdt.uniprot_accession
+    )
+    SELECT
+        p.uniprot_accession,
+        p.pfam_id,
+        p.sequence_length,
+        p.function_raw,
+        p.subcellular_location,
+        COALESCE(sc.safety_liability_count, 0) AS safety_liability_count,
+        COALESCE(dw.has_withdrawn_drug, FALSE) AS has_withdrawn_drug,
+        COALESCE(dw.has_black_box_drug, FALSE) AS has_black_box_drug
+    FROM dim_protein p
+    LEFT JOIN safety_counts sc ON p.uniprot_accession = sc.uniprot_accession
+    LEFT JOIN drug_warnings dw ON p.uniprot_accession = dw.uniprot_accession
+    WHERE p.uniprot_accession IN ({placeholders})
+    """
+    params = [*unique_accs, *unique_accs, *unique_accs]
+    with _query_cursor(conn) as cursor:
+        res = cursor.execute(sql, params)
+        columns = [desc[0] for desc in res.description]
+        rows = res.fetchall()
+
+    details: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        item = dict(zip(columns, row, strict=True))
+        details[str(item["uniprot_accession"])] = item
+    return details

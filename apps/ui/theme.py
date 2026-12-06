@@ -30,9 +30,8 @@ class ChromeTokens:
     tour_bg: str = "#111111"
     tour_ink: str = "#FFFFFF"
     tour_muted: str = "#D2D2D7"
-    # 2. Keep permanent scientific caveats quiet on a tonal surface with a left rule.
+    # 2. Keep permanent scientific caveats quiet on a borderless tonal surface.
     disclosure_bg: str = "#F5F5F7"
-    disclosure_accent: str = "#515154"
 
 
 @dataclass(frozen=True)
@@ -196,14 +195,62 @@ _CSS_RULES: tuple[str, ...] = (
         f"border-radius: {RADII.tile_px}px; padding: {SPACING.card_pad_px}px; }}"
     ),
     (
+        f'[class*="st-key-atlas_tile_"] {{ background: {CHROME.surface_bg}; '
+        f"border-radius: {RADII.tile_px}px; padding: 16px {SPACING.card_pad_px}px; "
+        f"margin-bottom: {SPACING.grid_gap_px}px; }}"
+    ),
+    (
+        f".st-key-atlas_filter_bar {{ background: {CHROME.hover_bg}; "
+        f"border-radius: {RADII.tile_px}px; padding: 16px {SPACING.card_pad_px}px; "
+        f"margin-bottom: {SPACING.grid_gap_px}px; }}"
+    ),
+    (
+        '.st-key-atlas_filter_bar [data-testid="stSelectbox"] [role="group"], '
+        '.st-key-atlas_filter_bar [data-testid="stMultiSelect"] [role="group"], '
+        '.st-key-atlas_filter_bar [data-testid="stTextInputRootElement"], '
+        '.st-key-atlas_filter_bar [data-testid="stPopover"] > button, '
+        '.st-key-atlas_filter_bar [data-testid="stButtonGroup"] '
+        'button[data-variant="segmented_control"]:not([aria-checked="true"]) '
+        f"{{ background-color: {CHROME.canvas_bg} !important; "
+        f"border: 1px solid {CHROME.border_subtle} !important; }}"
+    ),
+    (
+        '.st-key-atlas_filter_bar [data-testid="stSelectbox"] input, '
+        '.st-key-atlas_filter_bar [data-testid="stMultiSelect"] input, '
+        '.st-key-atlas_filter_bar [data-testid="stTextInputField"] '
+        "{ background-color: transparent !important; }"
+    ),
+    (
         ".atlas-kpi-grid { display: grid; "
-        "grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); "
-        f"gap: {SPACING.grid_gap_px}px; "
+        "grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); "
+        f"gap: {SPACING.grid_gap_px}px; align-items: stretch; "
         f"margin: {SPACING.control_gap_px}px 0 {SPACING.grid_gap_px}px 0; }}"
     ),
     (
         f".atlas-kpi-card {{ background: {CHROME.surface_bg}; "
-        f"border-radius: {RADII.tile_px}px; padding: 14px 16px; }}"
+        f"border-radius: {RADII.tile_px}px; padding: 14px 16px; position: relative; }}"
+    ),
+    (
+        ".atlas-kpi-head { display: flex; align-items: center; "
+        "justify-content: space-between; gap: 6px; margin-bottom: 4px; }"
+    ),
+    (
+        ".atlas-help { position: relative; display: inline-flex; align-items: center; "
+        "justify-content: center; width: 16px; height: 16px; border-radius: 999px; "
+        f"border: 1px solid {CHROME.border_subtle}; color: {CHROME.ink_muted}; "
+        "font-size: 10px; font-weight: 600; cursor: help; flex-shrink: 0; }"
+    ),
+    (
+        ".atlas-tooltip { visibility: hidden; opacity: 0; position: absolute; "
+        "top: 22px; right: 0; width: 240px; z-index: 50; "
+        f"background: {CHROME.canvas_bg}; color: {CHROME.ink_primary}; "
+        f"border: 1px solid {CHROME.border_subtle}; border-radius: {RADII.control_px}px; "
+        "padding: 10px 12px; font-size: 12px; font-weight: 400; line-height: 1.45; "
+        "text-transform: none; letter-spacing: normal; pointer-events: none; }"
+    ),
+    (
+        ".atlas-help:hover .atlas-tooltip, .atlas-help:focus .atlas-tooltip "
+        "{ visibility: visible; opacity: 1; }"
     ),
     (
         f".atlas-kpi-value {{ font-size: {TYPOGRAPHY.kpi_size_px}px; font-weight: 600; "
@@ -214,11 +261,19 @@ _CSS_RULES: tuple[str, ...] = (
         f"color: {CHROME.ink_muted}; margin-top: 4px; }}"
     ),
     (
+        ".atlas-cmp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); "
+        f"gap: {SPACING.grid_gap_px}px; align-items: stretch; margin: 8px 0 12px 0; }}"
+    ),
+    (
+        f".atlas-cmp-card {{ background: {CHROME.surface_bg}; "
+        f"border-radius: {RADII.tile_px}px; padding: 16px {SPACING.card_pad_px}px; "
+        "display: flex; flex-direction: column; justify-content: space-between; gap: 10px; }}"
+    ),
+    (
         f".atlas-disclosure {{ background: {CHROME.disclosure_bg}; "
-        f"border-left: 2px solid {CHROME.disclosure_accent}; "
-        f"border-radius: {RADII.tile_px}px; padding: 12px 16px; "
+        f"border-radius: {RADII.tile_px}px; padding: 14px 18px; "
         f"font-size: {TYPOGRAPHY.caption_size_px}px; color: {CHROME.ink_secondary}; "
-        "line-height: 1.45; margin: 12px 0; }"
+        "line-height: 1.5; margin: 12px 0; }"
     ),
     (
         f".atlas-tour {{ background: {CHROME.tour_bg}; color: {CHROME.tour_ink}; "

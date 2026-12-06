@@ -29,13 +29,19 @@ UI_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_TOML_PATH = UI_ROOT / ".streamlit" / "config.toml"
 THEME_PY_PATH = UI_ROOT / "theme.py"
 COMPONENTS_DIR = UI_ROOT / "components"
-PAGES_DIR = UI_ROOT / "pages"
+PAGES_DIR = UI_ROOT / "views"
 APP_PY_PATH = UI_ROOT / "app.py"
 
 _HEX_COLOR_RE = re.compile(r"#[0-9A-Fa-f]{6}\b|#[0-9A-Fa-f]{3}\b")
 _RGB_COLOR_RE = re.compile(r"\brgba?\s*\(", re.IGNORECASE)
 _EMOJI_RE = re.compile("[\U0001f300-\U0001faff\U00002600-\U000027bf\U0001f1e0-\U0001f1ff]")
-_BANNED_CSS_TOKENS = ("box-shadow", "linear-gradient", "radial-gradient", "backdrop-filter")
+_BANNED_CSS_TOKENS = (
+    "box-shadow",
+    "linear-gradient",
+    "radial-gradient",
+    "backdrop-filter",
+    "border-left",
+)
 _BANNED_MOTION_TOKENS = ("@keyframes", "translateY")
 _BANNED_WEB_FONT_HOSTS = ("fonts.googleapis.com", "fonts.gstatic.com", "use.typekit.net")
 _BANNED_STREAMLIT_ANIMATIONS = frozenset({"balloons", "snow", "toast"})
@@ -73,7 +79,7 @@ def _contrast_ratio(hex_a: str, hex_b: str) -> float:
 
 
 def _v2_ui_python_files() -> list[Path]:
-    """Collect all v2 UI source files (theme.py, components/*, pages/*, and v2 app.py)."""
+    """Collect all v2 UI source files (theme.py, components/*, views/*, and v2 app.py)."""
     files: list[Path] = [THEME_PY_PATH]
     if COMPONENTS_DIR.exists():
         files.extend(sorted(COMPONENTS_DIR.glob("*.py")))
@@ -85,7 +91,7 @@ def _v2_ui_python_files() -> list[Path]:
 
 
 def _v2_page_files() -> list[Path]:
-    """Collect all page modules under apps/ui/pages/."""
+    """Collect all page modules under apps/ui/views/."""
     if not PAGES_DIR.exists():
         return []
     return sorted(p for p in PAGES_DIR.glob("*.py") if p.name != "__init__.py")
@@ -431,6 +437,15 @@ def test_null_placeholder_and_primitive_html_escaping() -> None:
 
     # 2. Verify HTML escaping protects against markup injection.
     payload = "<script>alert(1)</script>"
+    kpi_html = primitives.render_kpi_strip_html(
+        [primitives.KpiItem(label=payload, value="10", caption=payload, help_text=payload)]
+    )
+    cmp_html = primitives.render_comparison_cards_html(
+        primitives.ComparisonCardData(
+            eyebrow=payload, title=payload, subtitle=payload, badges=((payload, "neutral"),)
+        ),
+        primitives.ComparisonCardData(eyebrow="B", title="TP53", subtitle="Tumor protein"),
+    )
     for html_out in (
         primitives.render_eyebrow_html(payload),
         primitives.render_bio_id_html(payload),
@@ -438,6 +453,8 @@ def test_null_placeholder_and_primitive_html_escaping() -> None:
         primitives.render_disclosure_html(payload, label=payload),
         primitives.render_tour_ribbon_html(payload, payload, payload),
         primitives.render_empty_state_html(payload, payload),
+        kpi_html,
+        cmp_html,
     ):
         assert "<script>" not in html_out
         assert "&lt;script&gt;" in html_out

@@ -35,7 +35,18 @@ class KpiItem:
     label: str
     value: str
     caption: str | None = None
+    help_text: str | None = None
     is_mono: bool = False
+
+
+@dataclass(frozen=True)
+class ComparisonCardData:
+    """Structured content for one equal-height candidate comparison header card."""
+
+    eyebrow: str
+    title: str
+    subtitle: str
+    badges: tuple[tuple[str, BadgeTone], ...] = ()
 
 
 def fmt_value(value: Any, *, default: str = NULL_PLACEHOLDER) -> str:
@@ -121,10 +132,18 @@ def render_kpi_strip_html(items: Sequence[KpiItem]) -> str:
             f"kpi_strip accepts at most {theme.SPACING.max_kpi_count} items (got {len(items)})."
         )
 
-    # 2. Build each tonal KPI card with escaped labels and tabular-nums values.
+    # 2. Build each tonal KPI card with escaped labels, optional '?' tooltip, and tabular-nums.
     cards: list[str] = []
     for item in items:
         value_cls = "atlas-kpi-value atlas-mono" if item.is_mono else "atlas-kpi-value"
+        help_html = ""
+        if item.help_text:
+            safe_help = html.escape(item.help_text)
+            help_html = (
+                f'<span class="atlas-help" tabindex="0" title="{safe_help}" '
+                f'aria-label="{safe_help}">?'
+                f'<span class="atlas-tooltip">{safe_help}</span></span>'
+            )
         caption_html = (
             f'<div class="atlas-kpi-caption">{html.escape(item.caption)}</div>'
             if item.caption
@@ -132,12 +151,35 @@ def render_kpi_strip_html(items: Sequence[KpiItem]) -> str:
         )
         cards.append(
             '<div class="atlas-kpi-card">'
-            f'<div class="atlas-eyebrow">{html.escape(item.label)}</div>'
+            '<div class="atlas-kpi-head">'
+            f'<div class="atlas-eyebrow" style="margin:0;">{html.escape(item.label)}</div>'
+            f"{help_html}"
+            "</div>"
             f'<div class="{value_cls}">{html.escape(fmt_value(item.value))}</div>'
             f"{caption_html}"
             "</div>"
         )
     return f'<div class="atlas-kpi-grid">{"".join(cards)}</div>'
+
+
+def render_comparison_cards_html(card_a: ComparisonCardData, card_b: ComparisonCardData) -> str:
+    """Return equal-height side-by-side comparison cards inside a 2-column CSS grid."""
+    rendered: list[str] = []
+    for card in (card_a, card_b):
+        badges_html = "".join(render_badge_html(label, tone=tone) for label, tone in card.badges)
+        rendered.append(
+            '<div class="atlas-cmp-card">'
+            "<div>"
+            f'<div class="atlas-eyebrow">{html.escape(card.eyebrow)}</div>'
+            f'<div style="font-size:18px; font-weight:600; color:{theme.CHROME.ink_primary}; '
+            f'letter-spacing:-0.015em; margin:2px 0 4px 0;">{html.escape(card.title)}</div>'
+            f'<div style="font-size:12.5px; color:{theme.CHROME.ink_muted}; line-height:1.4;">'
+            f"{html.escape(card.subtitle)}</div>"
+            "</div>"
+            f'<div style="display:flex; flex-wrap:wrap; gap:6px 0;">{badges_html}</div>'
+            "</div>"
+        )
+    return f'<div class="atlas-cmp-grid">{"".join(rendered)}</div>'
 
 
 def render_empty_state_html(title: str, detail: str) -> str:
@@ -183,6 +225,11 @@ def tour_ribbon(step_label: str, headline: str, body: str) -> None:
 def kpi_strip(items: Sequence[KpiItem]) -> None:
     """Render a horizontal tonal KPI strip (1 to 5 KPIs)."""
     st.markdown(render_kpi_strip_html(items), unsafe_allow_html=True)
+
+
+def comparison_pair_cards(card_a: ComparisonCardData, card_b: ComparisonCardData) -> None:
+    """Render two equal-height tonal comparison header cards side by side."""
+    st.markdown(render_comparison_cards_html(card_a, card_b), unsafe_allow_html=True)
 
 
 def page_header(
