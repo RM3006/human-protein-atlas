@@ -171,6 +171,29 @@ CONTINUOUS_RISK_SCALE: tuple[tuple[float, str], ...] = (
     (1.0, SEMANTIC.disease),
 )
 
+# 1. Isolate muted categorical palette strictly for Page 2 single-overlay UMAP views.
+ATLAS_CATEGORICAL_PALETTE: tuple[str, ...] = (
+    "#3A5A78",
+    "#2F7A52",
+    "#A8333F",
+    "#8F5B00",
+    "#5E4B7B",
+    "#2E7D8A",
+    "#7A5C43",
+    "#515154",
+    "#6AA684",
+    "#9E5A63",
+    "#5C7D99",
+    "#8C8C94",
+)
+
+CLINICAL_PHASE_COLORS: dict[str, str] = {
+    "Approved (Phase 4)": SEMANTIC.tractability_clinical,
+    "Late Clinical (Phase 3)": SEMANTIC.tractability_discovery,
+    "Early Clinical (Phase 1-2)": SEMANTIC.protein,
+    "Untapped (No Clinical Drug)": SEMANTIC.null_gray,
+}
+
 # 1. Keep global CSS strictly under 30 lines; native tokens live in config.toml.
 _CSS_RULES: tuple[str, ...] = (
     (
@@ -435,14 +458,16 @@ def add_reference_line(
     axis: Literal["x", "y"],
     value: float,
     label: str | None = None,
+    position: str | None = None,
 ) -> go.Figure:
     """Add a 1px dashed muted scientific threshold line to a Plotly figure."""
     annotation_kwargs: dict[str, Any] = {}
     if label:
+        default_pos = "top right" if axis == "y" else "top left"
         annotation_kwargs = {
             "annotation_text": label,
             "annotation_font": {"size": 11, "color": CHROME.ink_muted},
-            "annotation_position": "top right" if axis == "y" else "top left",
+            "annotation_position": position or default_pos,
         }
     if axis == "y":
         fig.add_hline(  # pyright: ignore[reportUnknownMemberType]
